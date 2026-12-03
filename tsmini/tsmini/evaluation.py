@@ -1,7 +1,7 @@
 """予測と実現の比較。時点のずれは timeline.realize() だけで扱う。
 
-予測として受け取るのは Vol か Cov（どちらも variances() と scaled() を持つ）。
-portfolio の評価（w を渡す）は Cov だけ。"""
+予測として受け取るのは Vol か Cov か FactorCov（どれも variances() と scaled() を持つ）。
+portfolio の評価（w を渡す）は Cov と FactorCov だけ。"""
 
 from __future__ import annotations
 
@@ -9,22 +9,22 @@ import numpy as np
 import pandas as pd
 
 from .core import Dimensionless
-from .matrix import Cov
+from .matrix import Cov, FactorCov
 from .series import Increment, Vol, weights_frame
 from .timeline import realize
 
-Forecast = Vol | Cov
-FORECASTS = (Vol, Cov)
+Forecast = Vol | Cov | FactorCov
+FORECASTS = (Vol, Cov, FactorCov)
 
 
 def _check(forecast, x, w) -> None:
     if not isinstance(forecast, FORECASTS):
-        raise TypeError(f"forecast は Vol か Cov です（{type(forecast).__name__} が渡されました）")
+        raise TypeError(f"forecast は Vol か Cov か FactorCov です（{type(forecast).__name__} が渡されました）")
     if forecast.period[0] < 0:
         raise ValueError(f"forecast は予測（period の a ≥ 0）です（{forecast.period}）")
     if x.period[1] > 0:
         raise ValueError(f"x は実現（period の b ≤ 0）です（{x.period}）")
-    if w is not None and not isinstance(forecast, Cov):
+    if w is not None and not isinstance(forecast, (Cov, FactorCov)):
         raise TypeError(f"portfolio の評価（w を渡す）には Cov が必要です（{type(forecast).__name__}）")
     if x.period[1] - x.period[0] > forecast.period[1] - forecast.period[0]:
         raise ValueError(f"予測の期間 {forecast.period} が、実現の期間 {x.period} より短いです")

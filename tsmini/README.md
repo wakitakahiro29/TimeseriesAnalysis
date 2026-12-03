@@ -49,7 +49,8 @@ TS (abstract)                       data は1期あたり、年率化は time_po
 ├── MatrixTS (abstract)             (0, 1)    各時点に行列（columns は (i, j) の組）
 │   ├── Cov              p = 1      F_{ij,t+1|t}。variances(), scaled(), portfolio_var(), corr()
 │   ├── Corr             p = 0
-│   └── Exposure         p = 0      X_{ak,t}（系列 a × ファクター k）。from_frames(), factors
+│   ├── Exposure         p = 0      X_{ak,t}（系列 a × ファクター k）。from_frames(), factors
+│   └── FactorCov        p = 1/2    ファクターモデルの共分散。variances(), scaled(), portfolio_var(), to_cov()
 └── Dimensionless        p = 0      (0, 0)    z、qlike など（評価の結果は実現と同じ period）
 ```
 
@@ -77,7 +78,7 @@ TS (abstract)                       data は1期あたり、年率化は time_po
 | simulate | `simulate_garch(gamma=0, dcc=None, truth=False)` | `SimpleReturn` | GARCH。`gamma` で GJR、`dcc=(a, b)` で DCC（省略すると CCC）。`truth=True` で真の `Cov` も返す |
 | simulate | `simulate_bekk(A=0.25, B=0.95, truth=False)` | `SimpleReturn` | BEKK。`truth=True` で真の `Cov` も返す |
 
-`forecast` には `Vol` か `Cov` を渡します。ほかの型は `TypeError` になります。
+`forecast` には `Vol` か `Cov` か `FactorCov` を渡します。ほかの型は `TypeError` になります。
 
 ## 5. Estimator
 
@@ -90,7 +91,7 @@ CorrEstimator(corr=EWMA(504))                      # fit → Corr（C_ij）
 ```
 Estimator (abstract)                設定と fit だけ。fit が受け取る data は class ごとに決める
 ├── RiskEstimator (abstract)        steps（補正）と horizon
-│   └── VolEstimator, CovEstimator, CorrEstimator
+│   └── VolEstimator, CovEstimator, CorrEstimator, FactorCovEstimator（12 章）
 ├── TimeSeriesRegression            fit(y, factors)（10 章）
 └── CrossSectionalRegression        fit(y, exposure)（10 章）
 ```
@@ -223,3 +224,24 @@ cross_corr(ret, lag=1)                # lag=0 なら普通の相関行列
 - **先行・遅行の相関**：色が付くのは、偶然では出にくいマスだけです。ただし、本当の相関が 0 でも全体の約 5% には色が付きます。市場の時差などの系統的な並びを探してください。
 - **灰色の帯**：本当の自己相関が 0 のときに、95% の確率で収まる範囲です。ボラティリティの変動を考慮しているので、ふつうは、よくある ±1.96/√T より広くなります。
 - **系列の選び方**：系列ごとに描く図（自己相関、分散比、QQ プロット）は、一度に 20 系列までです。多いときは `names=["A", "B"]` で選びます。
+
+## 12. ファクターリスクモデル
+
+何をしたいか：銘柄が多いと、共分散を直接推定するには data が足りません（80 銘柄で 3,240 個の数字）。少数のファクターと銘柄固有の動きに分けると、安定して推定できます。
+
+```python
+est = FactorCovEstimator(factor=CovEstimator(vol=EWMA(84), corr=EWMA(252)), specific=VolEstimator(vol=EWMA(84)))
+model = est.fit(ret, exposure=exposure)      # FactorCov（exposure は 10 章と同じ）
+
+qlike(model, ret, w)                         # Cov と同じように評価できる
+model.portfolio_var(w)
+model.to_cov([date])                         # 最適化などで N × N の行列が要るとき
+```
+
+```
+F_ij = X_ik G_kl X_jl + δ_ij s_i²      G：ファクターリターンの共分散、s：残差のボラティリティ
+```
+
+- **補正**：`.vra()` は全体に付けられます。固有値調整は `factor=CovEstimator().eigen_adjust()` のように、ファクターの共分散に付けます。
+- **時点**：時点 t の予測には、t で分かっている最新の exposure を使います。exposure は月次でもかまいません。
+- **上場したばかりの銘柄**：固有のボラティリティが推定できるまで NaN です。保有が 0 なら、portfolio のリスクは計算できます。

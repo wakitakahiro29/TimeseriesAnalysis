@@ -105,6 +105,15 @@ class CrossSectionalRegression(Estimator):
     intercept = True なら定数項 "const" を足す。業種 dummy のように、足すと 1 になる exposure があるときは False にする"""
     intercept: bool = True
 
+    def design(self, X: pd.DataFrame, exposure: Exposure, names: list) -> tuple[np.ndarray, list]:
+        """exposure と同じ columns の X（t × (a, k)）を、説明変数 X_tak（定数項を含む）とその名前にする"""
+        factors = list(exposure.factors)
+        Z = X[pd.MultiIndex.from_product([names, factors])].to_numpy().reshape(len(X), len(names), len(factors))
+        if self.intercept:
+            Z = np.concatenate([np.ones((*Z.shape[:2], 1)), Z], axis=2)
+            factors = ["const", *factors]
+        return Z, factors
+
     def fit(self, y: Increment, exposure: Exposure) -> CrossSectionalFit:
         """y や exposure が NaN の系列は、その時点の回帰から外す。係数が決まらない時点は返さない"""
         _check_increment(y)
@@ -112,12 +121,7 @@ class CrossSectionalRegression(Estimator):
             raise TypeError(f"exposure は Exposure です（{type(exposure).__name__} が渡されました）")
         X, Y = _align(exposure, y)
         names = [a for a in y.names if a in exposure.names]
-        X = X[pd.MultiIndex.from_product([names, exposure.factors])].to_numpy()
-        X = X.reshape(len(Y), len(names), len(exposure.factors))                   # X_tak
-        factors = list(exposure.factors)
-        if self.intercept:
-            X = np.concatenate([np.ones((*X.shape[:2], 1)), X], axis=2)
-            factors = ["const", *factors]
+        X, factors = self.design(X, exposure, names)
         R = Y[names].to_numpy(float)
         ok = np.isfinite(R) & np.isfinite(X).all(axis=2)
         g, e = np.full((len(Y), len(factors)), np.nan), np.full(R.shape, np.nan)

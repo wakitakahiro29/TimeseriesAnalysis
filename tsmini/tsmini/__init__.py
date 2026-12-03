@@ -18,12 +18,13 @@ module
   timeline     periods_per_year, asof, realize, month_ends
   core         TS, Dimensionless
   series       Position, Increment → {Change, SimpleReturn}, Vol, horizon_sum
-  matrix       MatrixTS → {Cov, Corr, Exposure}
+  matrix       MatrixTS → {Cov, Corr, Exposure, FactorCov}
   ewma         EWMA(halflife, nw_lags)
   evaluation   standardize, bias, qlike, qlike_loss
   adjust       apply_vra, apply_eigen_adjust
   estimators   Estimator → RiskEstimator → {VolEstimator, CovEstimator, CorrEstimator}
   regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}
+  factor       RiskEstimator → FactorCovEstimator（ファクターリスクモデル）
   explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
   plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag（matplotlib が必要）
   simulate     simulate_returns, simulate_changes, simulate_arma, simulate_garch, simulate_bekk,
@@ -37,7 +38,8 @@ from .evaluation import bias, qlike, qlike_loss, standardize
 from .ewma import EWMA
 from .explore import (acf, acf_null_var, cross_corr, cross_corr_null_var, qq, variance_ratio,
                       variance_ratio_null_var)
-from .matrix import Corr, Cov, Exposure, MatrixTS
+from .factor import FactorCovEstimator
+from .matrix import Corr, Cov, Exposure, FactorCov, MatrixTS
 from .plot import plot_acf, plot_corr, plot_lead_lag, plot_qq, plot_variance_ratio
 from .regression import (CrossSectionalFit, CrossSectionalRegression, TimeSeriesFit,
                          TimeSeriesRegression)
@@ -49,8 +51,9 @@ from .timeline import PERIODS_PER_YEAR, asof, month_ends, periods_per_year, real
 __all__ = [
     "TS", "Dimensionless",
     "Position", "Increment", "Change", "SimpleReturn", "horizon_sum",
-    "Vol", "MatrixTS", "Cov", "Corr", "Exposure",
+    "Vol", "MatrixTS", "Cov", "Corr", "Exposure", "FactorCov",
     "EWMA", "Estimator", "RiskEstimator", "VolEstimator", "CovEstimator", "CorrEstimator",
+    "FactorCovEstimator",
     "TimeSeriesRegression", "TimeSeriesFit", "CrossSectionalRegression", "CrossSectionalFit",
     "standardize", "bias", "qlike", "qlike_loss",
     "apply_vra", "apply_eigen_adjust",

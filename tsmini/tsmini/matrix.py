@@ -1,4 +1,4 @@
-"""各時点に行列を持つ時系列（MatrixTS）と、Cov, Corr, Exposure。"""
+"""各時点に行列を持つ時系列（MatrixTS）と、Cov, Corr, Exposure, FactorCov。"""
 
 from __future__ import annotations
 
@@ -113,3 +113,40 @@ class Exposure(MatrixTS):
     def factors(self) -> list:
         """ファクターの名前（列の名前）"""
         return list(dict.fromkeys(self._data.columns.get_level_values(1)))
+
+
+class FactorCov(MatrixTS):
+    """ファクターモデルの共分散 F_ij = Σ_k L_ik L_jk + δ_ij s_i²（1期あたり）。
+    columns: (a, k)。行 t: L_ak（ファクターの分）と、最後の列に s_a（"specific"、系列固有の分）。
+    N × N の行列を持たないので、系列が多くても使える。行列が要るときは to_cov()"""
+    time_power = 0.5
+
+    def _parts(self) -> tuple[np.ndarray, np.ndarray]:
+        """L_tak と s_ta"""
+        x = self._data.to_numpy().reshape(len(self._data), len(self.names), -1)
+        return x[:, :, :-1], x[:, :, -1]
+
+    def variances(self) -> pd.DataFrame:
+        """t × a : F_{aa,t+1|t}"""
+        L, s = self._parts()
+        return pd.DataFrame((L**2).sum(axis=2) + s**2, index=self._data.index, columns=self.names)
+
+    def scaled(self, k2: pd.Series) -> "FactorCov":
+        """分散を行ごとに k2 倍する"""
+        return self._new(self._data.mul(np.sqrt(k2), axis=0))
+
+    def portfolio_var(self, w) -> pd.Series:
+        """行 t: σ²_{P,t+1|t}。推定できない系列（NaN）は、保有が 0 なら無視する"""
+        L, s = self._parts()
+        W = weights_frame(w, self.names, self._data.index).to_numpy()
+        wL = np.where(W[:, :, None] == 0, 0, W[:, :, None] * L).sum(axis=1)        # w_i L_ik
+        ws = np.where(W == 0, 0, W * s)
+        return pd.Series((wL**2).sum(axis=1) + (ws**2).sum(axis=1), index=self._data.index, name="portfolio")
+
+    def to_cov(self, dates=None) -> Cov:
+        """N × N の Cov にする。系列が多いときは dates で時点を絞る"""
+        x = self if dates is None else self._new(self._data.loc[self._data.index.intersection(pd.Index(dates))])
+        L, s = x._parts()
+        F = L @ L.transpose(0, 2, 1) + s[:, :, None] * np.eye(len(self.names)) * s[:, :, None]
+        columns = pd.MultiIndex.from_product([self.names, self.names], names=["i", "j"])
+        return Cov(pd.DataFrame(F.reshape(len(F), -1), index=x._data.index, columns=columns), self.freq, self.period)
