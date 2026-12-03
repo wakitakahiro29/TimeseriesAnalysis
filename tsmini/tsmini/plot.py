@@ -64,7 +64,8 @@ def _heatmap(M: pd.DataFrame, limit: float, text: pd.DataFrame):
     ax.spines[:].set_visible(False)
     ax.tick_params(length=0)
     show = N <= 40                                             # 多いと名前が重なる
-    ax.set_xticks(np.arange(N) + 0.5 if show else [], M.columns if show else [], rotation=90 if N > 12 else 0)
+    tall = N > 12 or max(len(str(c)) for c in M.columns) > 4    # 横に書くと名前が重なる
+    ax.set_xticks(np.arange(N) + 0.5 if show else [], M.columns if show else [], rotation=90 if tall else 0)
     ax.set_yticks(np.arange(N) + 0.5 if show else [], M.index if show else [])
     if N <= 12:
         for i, j in zip(*np.nonzero(text.to_numpy())):
