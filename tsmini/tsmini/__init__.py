@@ -24,6 +24,8 @@ module
   adjust       apply_vra, apply_eigen_adjust
   estimators   Estimator → RiskEstimator → {VolEstimator, CovEstimator, CorrEstimator}
   regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}
+  explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
+  plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag（matplotlib が必要）
   simulate     simulate_returns, simulate_changes, simulate_arma, simulate_garch, simulate_bekk,
                regime_path, sv_path
 """
@@ -33,7 +35,10 @@ from .core import TS, Dimensionless
 from .estimators import CorrEstimator, CovEstimator, Estimator, RiskEstimator, VolEstimator
 from .evaluation import bias, qlike, qlike_loss, standardize
 from .ewma import EWMA
+from .explore import (acf, acf_null_var, cross_corr, cross_corr_null_var, qq, variance_ratio,
+                      variance_ratio_null_var)
 from .matrix import Corr, Cov, Exposure, MatrixTS
+from .plot import plot_acf, plot_corr, plot_lead_lag, plot_qq, plot_variance_ratio
 from .regression import (CrossSectionalFit, CrossSectionalRegression, TimeSeriesFit,
                          TimeSeriesRegression)
 from .series import Change, Increment, Position, SimpleReturn, Vol, horizon_sum
@@ -49,6 +54,8 @@ __all__ = [
     "TimeSeriesRegression", "TimeSeriesFit", "CrossSectionalRegression", "CrossSectionalFit",
     "standardize", "bias", "qlike", "qlike_loss",
     "apply_vra", "apply_eigen_adjust",
+    "acf", "acf_null_var", "variance_ratio", "variance_ratio_null_var", "cross_corr", "cross_corr_null_var", "qq",
+    "plot_acf", "plot_variance_ratio", "plot_qq", "plot_corr", "plot_lead_lag",
     "simulate_returns", "simulate_changes", "simulate_arma", "simulate_garch", "simulate_bekk",
     "regime_path", "sv_path",
     "PERIODS_PER_YEAR", "periods_per_year", "asof", "realize", "month_ends",
