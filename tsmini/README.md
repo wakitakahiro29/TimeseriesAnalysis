@@ -4,6 +4,18 @@
 
 依存は numpy と pandas だけです（図を描くときだけ matplotlib を使います）。
 
+**インストール**（リポジトリの一番上のフォルダで）：
+
+```
+pip install -e "./tsmini[plot]"      # 図が要らなければ pip install -e ./tsmini
+```
+
+**デモ**（この順に読むのがおすすめです）：
+
+1. [01_explore](../demo/01_explore.ipynb)：データの癖を見つけて、推定の設定を決める
+2. [02_risk](../demo/02_risk.ipynb)：予測を比べて選び、今日のリスクを出す
+3. [03_factors](../demo/03_factors.ipynb)：リターンとリスクをファクターに分解する
+
 ## 1. すぐ使う
 
 ```python
