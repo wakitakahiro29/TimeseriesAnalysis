@@ -1,0 +1,173 @@
+# tsmini
+
+金融時系列のボラティリティと共分散を、「型」と「時点の規則」で安全に扱うための最小の library です。tslite から portfolio 最適化・ファクターモデル・signal・検定などを外し、ボラティリティ・共分散の推定と、その補正（VRA・固有値調整）と評価（qlike・bias）だけを残しています。
+
+依存は numpy と pandas だけです。
+
+## 1. すぐ使う
+
+```python
+import numpy as np
+from tsmini import *
+
+ret = simulate_returns(T=1500, N=4, vol=0.2, corr=0.3, seed=1)   # SimpleReturn（日次）
+
+est = CovEstimator(vol=EWMA(84), corr=EWMA(252)).eigen_adjust(n_sim=50).vra(halflife=42)
+est              # CovEstimator(vol=EWMA(...), corr=EWMA(...)) → eigen_adjust(n_sim=50) → vra(halflife=42)
+
+cov = est.fit(ret)                       # Cov（行 t = F_{ij,t+1|t}、1期あたり）
+np.sqrt(cov.variances() * 252)           # 年率ボラティリティ
+
+w = {n: 0.25 for n in ret.names}
+qlike(cov, ret)                          # 系列ごとの qlike（小さいほど良い。正しい予測で約 2.27）
+qlike(cov, ret, w)                       # portfolio の qlike
+bias(cov, ret, w)                        # rolling の bias（1 なら水準が合っている）
+
+v = VolEstimator(vol=EWMA(84)).vra().fit(ret)   # Vol（行 t = σ_{a,t+1|t}）
+v.annualized()
+```
+
+## 2. 設計の原則
+
+1. **単位**：data は常に「1期あたり」で持ちます。年率化は、型が宣言する `time_power` p に従って `annualized()`（data × P^p）の 1 か所だけで行います。
+2. **時点**：index の t は「その行の値が分かった日」です。どの期間の値かは、別に `period = (a, b)` で持ちます（期間は (t + a, t + b]、a と b は自分の index の上の期の数）。予測と実現を並べるずらしは `timeline` の `realize` だけが行います。**自分で `shift` しないでください。**（8 章）
+3. **継承は量の種類の 1 本の線だけ**：多重継承も interface class も使いません（`test_single_inheritance_only` で確かめています）。
+4. **計算は外の関数**：型は「どんな値か」だけを持ちます。計算は外の純粋な関数に置き、使える型は関数の先頭で check します。method にするのは、その型の形に固有のもの（`Cov.variances()`、`Cov.portfolio_var()`）だけです。
+5. **設定と結果を分ける**：`Estimator` は設定と補正の手順（`steps`）だけを持ち、`fit` が結果を返します。補正はすべて `fn(forecast, x, **kw) -> 同じ型` の関数です。
+6. **immutable**：`TS` も `Estimator` も、作ったあと中身が変わりません。
+
+## 3. 型
+
+```
+TS (abstract)                       data は1期あたり、年率化は time_power
+                         p          period（default）
+├── Position             p = 0      (0, 1)    保有 w_{a,t}（時点 t で決めて (t, t+1] に持つ）
+├── Increment            p = 1      (-1, 0)   期間の変化
+│   ├── Change                      変化幅（金利、spread など）
+│   └── SimpleReturn                return
+├── Vol                  p = 1/2    (0, 1)    σ_{a,t+1|t}。variances(), scaled()
+├── MatrixTS (abstract)             (0, 1)    各時点に行列（columns は (i, j) の組）
+│   ├── Cov              p = 1      F_{ij,t+1|t}。variances(), scaled(), portfolio_var(), corr()
+│   └── Corr             p = 0
+└── Dimensionless        p = 0      (0, 0)    z、qlike など（評価の結果は実現と同じ period）
+```
+
+- `Increment` の data は、0 のまわりで揺れる量にしてください（推定は平均を 0 とみなします）。
+- 入力の data に欠損は無い前提です（前処理で埋めておきます。library は check しません）。library が返す TS にも NaN の行はありません（推定できない最初の行は、返す前に落とします）。
+- 行は、日付の古い順に並べ替えて持ちます（新しい順の data を渡しても同じ結果になります）。
+- `apply(fn, cls=None)` は既定で `Dimensionless` を返します。型を保つときは `cls` を明示します。
+
+## 4. 関数
+
+| module | 関数 | 返り値 | 中身 |
+|---|---|---|---|
+| timeline | `asof(src, target, strict)` | 位置の配列 | target の各時点で、src の最新の行の位置（無ければ −1） |
+| timeline | `realize(forecast, realized, f_period=(0, 1), r_period=(-1, 0))` | `(DataFrame, DataFrame)` | 実現の各行（期間 (s, e]）に、分かった日が s 以前で最新の予測を並べる。予測の期間が (s, e] を含まなければ捨てる（8 章） |
+| timeline | `month_ends(index)`、`periods_per_year(freq)` | | 各月の最後の時点、1年あたりの期数 P |
+| evaluation | `standardize(forecast, x, w=None)` | `Dimensionless` | z_t = r_t / √(L σ²)（L は実現の期間の長さ、9 章）。`w` を渡すと portfolio（`Cov` だけ） |
+| evaluation | `bias(forecast, x, w=None, window=252)` | `Dimensionless` | rolling の √⟨z²⟩_c |
+| evaluation | `qlike(forecast, x, w=None)` | `Series` | (1/T) Σ_t (z_t² − ln z_t²) |
+| evaluation | `qlike_loss(forecast, x, w=None)` | `Dimensionless` | 時点ごとの loss L_t（rolling で見るなら `.apply(lambda d: d.rolling(252).mean())`） |
+| adjust | `apply_vra(forecast, x, halflife=42)` | 入力と同じ型 | 分散を κ_t² = EWMA(B_t²) 倍する（`Vol` にも `Cov` にも使える） |
+| adjust | `apply_eigen_adjust(cov, x, estimator, on="cov", dates=None, n_obs=None, n_sim=200, a=1.4, seed=0)` | 入力と同じ型 | 固有値ごとの bias を、`estimator` で推定し直す simulation で測って補正（7 章）。`dates` を渡すと、その時点だけを補正し、その時点だけを返す |
+| series | `horizon_sum(x, h)` | 同じ型 | 直近 h 期の和。period (a, b) → (b − h, b)（9 章） |
+| simulate | `simulate_returns(...)`、`simulate_changes(...)`、`regime_path(...)`、`sv_path(...)` | | test と example 用のダミーデータ |
+| simulate | `simulate_arma(ar=[...], ma=[...])` | `Change` | ARMA。係数に行列を渡すと VAR / VARMA |
+| simulate | `simulate_garch(gamma=0, dcc=None, truth=False)` | `SimpleReturn` | GARCH。`gamma` で GJR、`dcc=(a, b)` で DCC（省略すると CCC）。`truth=True` で真の `Cov` も返す |
+| simulate | `simulate_bekk(A=0.25, B=0.95, truth=False)` | `SimpleReturn` | BEKK。`truth=True` で真の `Cov` も返す |
+
+`forecast` には `Vol` か `Cov` を渡します。ほかの型は `TypeError` になります。
+
+## 5. Estimator
+
+```python
+VolEstimator(vol=EWMA(84))                         # fit → Vol
+CovEstimator(vol=EWMA(84), corr=EWMA(504))         # fit → Cov（F_ij = σ_i C_ij σ_j）
+CorrEstimator(corr=EWMA(504))                      # fit → Corr（C_ij）
+```
+
+- `.vra(**kw)`：`VolEstimator` と `CovEstimator` にあります。`.eigen_adjust(**kw)`：`CovEstimator` と `CorrEstimator` にあります。
+- 相関だけを固有値調整して `Cov` にするには、`Cov.from_var_corr(vol.variances(), corr)` で組み合わせます（`vol` は `Vol`、`corr` は `Corr`）。
+- `horizon=h`（既定 1）：結果の period を (0, h) にします。数字（1 期あたりの σ²）は変えません（9 章）。
+- method は補正を `steps` に足すだけで、計算は `fit(x)` で初めて行います。順番は書いた順です。
+- chain の `eigen_adjust()` は、simulation の推定に「その estimator 自身」（補正の steps を除く）を使います。`CovEstimator` では必ず全期間で補正し、`dates` は渡せません。時点を絞ると返る `Cov` にその時点しか残らず、後ろの `vra` が過去の予測を使えなくなるからです。時点を絞りたいとき（例：最後の日だけ）は、`apply_eigen_adjust(cov, ret, estimator, dates=[...])` を外から呼びます。
+- chain で書いても、`apply_vra(apply_eigen_adjust(cov, ret), ret)` のように外から掛けても、結果は同じです。
+- `EWMA(halflife, nw_lags=0)`：平均 0 の指数加重。`nw_lags` > 0 で Newey–West（Bartlett weight）の補正が入ります。推定できない最初の行（warm-up）は返しません。`VolEstimator` は vol の half-life の分、`CovEstimator` は vol と corr の長いほうの half-life の分だけ短くなり、`vra()` はさらに最初の 1 行が落ちます。
+
+## 6. 拡張
+
+- **新しい推定法**：`Estimator`（か一番近い estimator）を継承し、`_initial(x)` を書きます。行 t は時点 t までの data だけで作ります。
+
+```python
+@dataclass(frozen=True, repr=False)
+class RollingVolEstimator(Estimator):
+    window: int = 60
+    def _initial(self, x):
+        return Vol(x.data.rolling(self.window).std(), x.freq)
+```
+
+- **新しい補正**：関数 `fn(forecast, x, **kw) -> 同じ型` を書き、`_then` を呼ぶ method を estimator の子 class に足します。
+- **新しい量**：量の親（`TS` か `Increment` など）を継承し、`time_power` を宣言します（期間が型の default と違えば `default_period` も）。
+
+## 7. 固有値調整の中身
+
+何をしたいか：推定した共分散 F_ij の固有方向は data に overfit するので、固有値が小さい方向ほどボラティリティを過小評価します。この bias を、「同じ推定法で推定し直したら、どれだけずれるか」を simulation で測って補正します。
+
+各時点 t で、次の step を行います（i, j は系列、α は固有基底のラベル、s は simulation の path）。
+
+1. 推定した F_ij を真の行列とみなし、n_sim 本の path を作ります。r_{s,u,i} = L_ij z_{s,u,j}（L_ik L_jk = F_ij、z は標準正規、u は path の中の時点）。
+2. 各 path を、渡した `estimator` で推定し直し、最後の行の F̂^(s)_ij を得ます。補正の steps は当てません。
+3. F̂^(s) の固有ベクトル w^(α)_{s,i} と固有値 λ̂^(α)_s について、本当の分散と推定した分散の比を path で平均し、倍率を決めます。
+
+```
+γ^(α) = a ( √⟨ w^(α)_{s,i} F_ij w^(α)_{s,j} / λ̂^(α)_s ⟩_s − 1 ) + 1
+```
+
+4. F_ij = Σ_α λ^(α) v^(α)_i v^(α)_j を、Σ_α (γ^(α))² λ^(α) v^(α)_i v^(α)_j に置き換えます。
+
+- **同じ推定法で測る理由**：推定し直しに実際の推定法（EWMA の half-life、vol と corr の分け方、Newey–West）を使うので、その推定法に固有の bias を測れます。
+- **path の長さ**：`n_obs=None` なら、各時点で「x の時点 t までの行数」（実際の推定と同じ長さ）にします。
+- **乱数**：全時点で同じ乱数を使うので、γ^(α) は時点ごとにばらつきにくくなります。`seed` を変えると結果も変わります。
+- **速さ**：`CovEstimator` は、全 path の最後の行をまとめて numpy で計算します（`fit` の最後の行と同じ値）。自分で作った estimator は path ごとに `fit` するので遅くなります。目安は、4 系列・1,250 時点で `n_sim=200` なら約 5 秒、`n_sim=50` なら約 1 秒です。
+
+## 8. 分かった日と期間（period）
+
+何をしたいか：「いつ分かったか」と「どの期間の値か」は別の情報です。index の t を「分かった日」に決め、期間は `period = (a, b)` で別に持ちます。行 t の値は、期間 (t + a, t + b] のものです（a, b は自分の index の上の期の数）。
+
+| data | period | 10 日の行の期間 |
+|---|---|---|
+| 実現 return（default） | (-1, 0) | (9 日, 10 日] |
+| 1 期先の予測（`Vol`、`Cov` の default） | (0, 1) | (10 日, 11 日] |
+| 3 期先までの予測 | (0, 3) | (10 日, 13 日] |
+| 公表が 2 期遅れる return | (-3, -2) | (7 日, 8 日] |
+
+- **実現か予測か**：b ≤ 0 なら実現（期間が分かった日より前に終わる）、a ≥ 0 なら予測（期間が分かった日より後に始まる）。評価の関数は、`forecast` が予測、`x` が実現であることを確かめます。return の予測やボラティリティの実現も、同じ型で period を変えるだけで表せます。
+- **並べ方**（`realize`）：実現の各行（期間 (s, e]）に、次の 2 つを満たす予測を並べます。
+  1. 分かった日が s 以前のもののうち、最新のもの
+  2. その予測の期間が (s, e] を含むもの（期間が終わった古い予測は使い回さない）
+- **引き継ぎ**：`between`、`apply`、`scaled`、`corr`、補正は period をそのまま引き継ぎます。
+- **作り方**：`SimpleReturn(df, "D", period=(-3, -2))` のように、constructor で渡します。省略すると型の default です。
+
+## 9. h 期先の予測
+
+何をしたいか：時点 t で、次の h 期間の return の和 R_{t,i} = Σ_{k=1}^{h} r_{t+k,i} の共分散を予測し、実際の h 期の和と比べます。
+
+```python
+est = CovEstimator(vol=EWMA(84, nw_lags=20), corr=EWMA(504, nw_lags=20), horizon=21)
+cov21 = est.vra().fit(ret)       # 1 期あたりの F_ij、period (0, 21)
+R21 = horizon_sum(ret, 21)       # 行 t は期間 (t − 21, t] の和、period (-21, 0)
+
+qlike(cov21, R21)                # 時点 t の予測と、期間 (t, t + 21] の和を比べる
+```
+
+- **`horizon`**：結果の period を (0, h) にするだけで、数字は 1 期あたりの σ² のままです（単位の規則）。
+- **Newey–West の lag**：`horizon` とは別に、`EWMA(nw_lags=...)` で決めます。定常なら、h 期の和の共分散は次のとおりです（i, j は系列、Δ は lag）。
+
+```
+⟨R_i R_j⟩_c = h [ Γ^(0)_ij + Σ_{Δ=1}^{h−1} (1 − Δ/h) (Γ^(Δ)_ij + Γ^(Δ)_ji) ]
+```
+
+  括弧の中は、`nw_lags = h − 1` の Newey–West（Bartlett weight）とちょうど同じ形です。h 期の和の共分散として正しい数字にしたいときは、`nw_lags = h − 1` にします。
+- **評価**：`standardize` は、実現の期間の長さ L = b − a を使って z = R / √(L σ²) とします。1 期どうしの比較では L = 1 で、何も変わりません。予測の期間が実現の期間より短いと `ValueError` です。
+- **VRA**：`fit` に渡した 1 期の return と比べて倍率を決めます。data が 1 期あたりなので、`horizon` に関係なく同じ計算です。
+- **`horizon_sum`**：`SimpleReturn` は単純に足します（複利との差は無視します）。`Change` なら厳密です。

@@ -1,0 +1,75 @@
+"""推定の部品：EWMA（zero mean）+ Newey–West。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from .matrix import Cov
+from .series import Increment, Vol
+
+
+@dataclass(frozen=True)
+class EWMA:
+    """Γ^(Δ)_{ij,t} = Σ_{s≤t} w_{t−s} f_{i,s} f_{j,s−Δ},  w_k ∝ 2^(−k/halflife)
+    F_ij = Γ^(0)_ij + Σ_{Δ=1}^{D} (1 − Δ/(D+1)) (Γ^(Δ)_ij + Γ^(Δ)_ji)   （D = nw_lags）
+    行 t は時点 t までの data だけを使う。推定できない最初の行（warm-up）は返さない。"""
+    halflife: float
+    nw_lags: int = 0
+
+    def _mean(self, X: pd.DataFrame) -> pd.DataFrame:
+        return X.ewm(halflife=self.halflife, min_periods=int(self.halflife)).mean()
+
+    def _nw(self, d: int) -> float:
+        return 1 - d / (self.nw_lags + 1)                      # Bartlett weight
+
+    def var(self, x: Increment) -> pd.DataFrame:
+        """t × a : 対角だけ計算する（N 列で済む）"""
+        f = x.data
+        var = self._mean(f * f)
+        for d in range(1, self.nw_lags + 1):
+            var = var + self._nw(d) * 2 * self._mean(f * f.shift(d))
+        return var.dropna(how="all")                           # warm-up の行は返さない
+
+    def vol(self, x: Increment) -> Vol:
+        return Vol(np.sqrt(self.var(x)), x.freq)
+
+    def cov(self, x: Increment) -> Cov:
+        """t × (i, j) : 行列全体（N² 列）"""
+        f = x.data
+        cols = pd.MultiIndex.from_product([x.names, x.names], names=["i", "j"])
+
+        def gamma(g: pd.DataFrame) -> pd.DataFrame:            # Γ^(Δ)_ij
+            X = f[cols.get_level_values(0)].to_numpy() * g[cols.get_level_values(1)].to_numpy()
+            return self._mean(pd.DataFrame(X, index=f.index, columns=cols))
+
+        F = gamma(f)
+        for d in range(1, self.nw_lags + 1):
+            G = gamma(f.shift(d))
+            G_T = G.set_axis(cols.swaplevel(), axis=1)[cols]   # Γ^(Δ)_ji
+            F = F + self._nw(d) * (G + G_T)
+        return Cov(F.dropna(how="all"), x.freq)                # warm-up の行は返さない
+
+    # ---- simulation 用：多数の path の「最後の行」だけをまとめて計算する ----
+    def _weights(self, T: int) -> np.ndarray:
+        """長さ T の path の各行の重み（古い → 新しい）。pandas の ewm(halflife, adjust=True) と同じ"""
+        return 2.0 ** (-(T - 1 - np.arange(T)) / self.halflife)
+
+    def last_cov(self, R: np.ndarray) -> np.ndarray:
+        """R: (path, 時点, 系列) → 各 path の最後の行の F_ij（cov(x) の最後の行と同じ値）"""
+        S, T, N = R.shape
+        if T < int(self.halflife):
+            return np.full((S, N, N), np.nan)
+        w = self._weights(T)
+        F = np.swapaxes(R * w[:, None], 1, 2) @ R / w.sum()    # Σ_t w_t R_ti R_tj（einsum より行列積のほうがずっと速い）
+        for d in range(1, self.nw_lags + 1):
+            wd = w[d:]
+            G = np.swapaxes(R[:, d:] * wd[:, None], 1, 2) @ R[:, :-d] / wd.sum()   # Γ^(Δ)_ij
+            F = F + self._nw(d) * (G + np.swapaxes(G, 1, 2))
+        return F
+
+    def last_var(self, R: np.ndarray) -> np.ndarray:
+        """R: (path, 時点, 系列) → 各 path の最後の行の分散（var(x) の最後の行と同じ値）"""
+        return np.diagonal(self.last_cov(R), axis1=1, axis2=2)
