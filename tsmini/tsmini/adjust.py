@@ -50,7 +50,7 @@ def apply_eigen_adjust(cov: Cov | Corr, x: Increment, estimator, on: str = "cov"
     if not isinstance(cov, (Cov, Corr)):
         raise TypeError(f"apply_eigen_adjust は Cov か Corr を受け取ります（{type(cov).__name__} が渡されました）")
     if not hasattr(estimator, "_initial"):
-        raise TypeError(f"estimator は Estimator です（{type(estimator).__name__} が渡されました）")
+        raise TypeError(f"estimator は RiskEstimator です（{type(estimator).__name__} が渡されました）")
     if on not in ("cov", "corr"):
         raise ValueError("on は 'cov' か 'corr' です")
     if isinstance(cov, Corr):

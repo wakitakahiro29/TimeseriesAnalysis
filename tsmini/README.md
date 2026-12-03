@@ -1,6 +1,6 @@
 # tsmini
 
-金融時系列のボラティリティと共分散を、「型」と「時点の規則」で安全に扱うための最小の library です。tslite から portfolio 最適化・ファクターモデル・signal・検定などを外し、ボラティリティ・共分散の推定と、その補正（VRA・固有値調整）と評価（qlike・bias）だけを残しています。
+金融時系列のボラティリティと共分散を、「型」と「時点の規則」で安全に扱うための最小の library です。tslite から portfolio 最適化・signal などを外し、ボラティリティ・共分散の推定と、その補正（VRA・固有値調整）と評価（qlike・bias）、それに回帰（時系列・クロスセクション、10 章）を残しています。
 
 依存は numpy と pandas だけです。
 
@@ -33,7 +33,7 @@ v.annualized()
 2. **時点**：index の t は「その行の値が分かった日」です。どの期間の値かは、別に `period = (a, b)` で持ちます（期間は (t + a, t + b]、a と b は自分の index の上の期の数）。予測と実現を並べるずらしは `timeline` の `realize` だけが行います。**自分で `shift` しないでください。**（8 章）
 3. **継承は量の種類の 1 本の線だけ**：多重継承も interface class も使いません（`test_single_inheritance_only` で確かめています）。
 4. **計算は外の関数**：型は「どんな値か」だけを持ちます。計算は外の純粋な関数に置き、使える型は関数の先頭で check します。method にするのは、その型の形に固有のもの（`Cov.variances()`、`Cov.portfolio_var()`）だけです。
-5. **設定と結果を分ける**：`Estimator` は設定と補正の手順（`steps`）だけを持ち、`fit` が結果を返します。補正はすべて `fn(forecast, x, **kw) -> 同じ型` の関数です。
+5. **設定と結果を分ける**：`Estimator` は設定だけを持ち、`fit` が結果を返します。補正の手順（`steps`）を持つのは `RiskEstimator` です。補正はすべて `fn(forecast, x, **kw) -> 同じ型` の関数です。
 6. **immutable**：`TS` も `Estimator` も、作ったあと中身が変わりません。
 
 ## 3. 型
@@ -48,12 +48,13 @@ TS (abstract)                       data は1期あたり、年率化は time_po
 ├── Vol                  p = 1/2    (0, 1)    σ_{a,t+1|t}。variances(), scaled()
 ├── MatrixTS (abstract)             (0, 1)    各時点に行列（columns は (i, j) の組）
 │   ├── Cov              p = 1      F_{ij,t+1|t}。variances(), scaled(), portfolio_var(), corr()
-│   └── Corr             p = 0
+│   ├── Corr             p = 0
+│   └── Exposure         p = 0      X_{ak,t}（系列 a × ファクター k）。from_frames(), factors
 └── Dimensionless        p = 0      (0, 0)    z、qlike など（評価の結果は実現と同じ period）
 ```
 
 - `Increment` の data は、0 のまわりで揺れる量にしてください（推定は平均を 0 とみなします）。
-- 入力の data に欠損は無い前提です（前処理で埋めておきます。library は check しません）。library が返す TS にも NaN の行はありません（推定できない最初の行は、返す前に落とします）。
+- 入力の data に欠損は無い前提です（前処理で埋めておきます。library は check しません）。例外はクロスセクション回帰で、系列の増減を NaN で表せます（10 章）。library が返す TS にも NaN の行はありません（推定できない最初の行は、返す前に落とします）。
 - 行は、日付の古い順に並べ替えて持ちます（新しい順の data を渡しても同じ結果になります）。
 - `apply(fn, cls=None)` は既定で `Dimensionless` を返します。型を保つときは `cls` を明示します。
 
@@ -86,6 +87,14 @@ CovEstimator(vol=EWMA(84), corr=EWMA(504))         # fit → Cov（F_ij = σ_i C
 CorrEstimator(corr=EWMA(504))                      # fit → Corr（C_ij）
 ```
 
+```
+Estimator (abstract)                設定と fit だけ。fit が受け取る data は class ごとに決める
+├── RiskEstimator (abstract)        steps（補正）と horizon
+│   └── VolEstimator, CovEstimator, CorrEstimator
+├── TimeSeriesRegression            fit(y, factors)（10 章）
+└── CrossSectionalRegression        fit(y, exposure)（10 章）
+```
+
 - `.vra(**kw)`：`VolEstimator` と `CovEstimator` にあります。`.eigen_adjust(**kw)`：`CovEstimator` と `CorrEstimator` にあります。
 - 相関だけを固有値調整して `Cov` にするには、`Cov.from_var_corr(vol.variances(), corr)` で組み合わせます（`vol` は `Vol`、`corr` は `Corr`）。
 - `horizon=h`（既定 1）：結果の period を (0, h) にします。数字（1 期あたりの σ²）は変えません（9 章）。
@@ -96,11 +105,11 @@ CorrEstimator(corr=EWMA(504))                      # fit → Corr（C_ij）
 
 ## 6. 拡張
 
-- **新しい推定法**：`Estimator`（か一番近い estimator）を継承し、`_initial(x)` を書きます。行 t は時点 t までの data だけで作ります。
+- **新しい推定法**：ボラティリティや共分散なら `RiskEstimator`（か一番近い estimator）を継承し、`_initial(x)` を書きます。行 t は時点 t までの data だけで作ります。x のほかに使う data は `_initial(self, x, vix)` のように引数を足し、`fit(ret, vix=vix)` と渡します。それ以外の推定は `Estimator` を継承し、`fit` を書きます。
 
 ```python
 @dataclass(frozen=True, repr=False)
-class RollingVolEstimator(Estimator):
+class RollingVolEstimator(RiskEstimator):
     window: int = 60
     def _initial(self, x):
         return Vol(x.data.rolling(self.window).std(), x.freq)
@@ -171,3 +180,24 @@ qlike(cov21, R21)                # 時点 t の予測と、期間 (t, t + 21] �
 - **評価**：`standardize` は、実現の期間の長さ L = b − a を使って z = R / √(L σ²) とします。1 期どうしの比較では L = 1 で、何も変わりません。予測の期間が実現の期間より短いと `ValueError` です。
 - **VRA**：`fit` に渡した 1 期の return と比べて倍率を決めます。data が 1 期あたりなので、`horizon` に関係なく同じ計算です。
 - **`horizon_sum`**：`SimpleReturn` は単純に足します（複利との差は無視します）。`Change` なら厳密です。
+
+## 10. 回帰
+
+```python
+# 時系列回帰：系列 a ごとに y_{a,t} = α_a + β_ak f_{k,t} + ε_{a,t}
+res = TimeSeriesRegression(nw_lags=5).fit(ret, factors)
+res.alpha, res.beta, res.tstats, res.resid
+
+# クロスセクション回帰：時点 t ごとに r_{a,t} = X_{ak,t-1} g_{k,t} + ε_{a,t}
+exposure = Exposure.from_frames({"value": value, "size": size})   # それぞれ t × a の DataFrame
+res = CrossSectionalRegression().fit(ret, exposure)
+res.coef, res.resid                              # ファクターリターン g と残差（どちらも ret と同じ型）
+
+TimeSeriesRegression(nw_lags=5).fit(res.coef)    # Fama–MacBeth：g の平均（alpha）と t 値
+CovEstimator().fit(res.coef)                     # ファクターの共分散
+```
+
+- **時点**：自分で `shift` しません。説明変数の period が y と同じなら同じ時点どうし、予測（例：(0, 1)）なら次の期の y と並べます。翌期を説明する signal は `Dimensionless(df, period=(0, 1))` のように渡します。
+- **時系列回帰の残差**：係数を全期間で推定するので、残差は先の data を含みます。過去の予測の評価には使えません。
+- **欠損**：クロスセクション回帰では、y か exposure が NaN の系列を、その時点の回帰から外します。係数が決まらない時点は返しません。
+- **定数項**：クロスセクション回帰は、既定で定数項 `"const"` を足します。業種 dummy のように足すと 1 になる exposure があるときは、`intercept=False` にします。

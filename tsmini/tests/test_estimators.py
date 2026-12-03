@@ -5,8 +5,8 @@ import pandas as pd
 import pytest
 
 import tsmini
-from tsmini import (EWMA, Change, Corr, CorrEstimator, Cov, CovEstimator, Estimator, Vol, VolEstimator,
-                    apply_eigen_adjust, apply_vra)
+from tsmini import (EWMA, Change, Corr, CorrEstimator, Cov, CovEstimator, Estimator, RiskEstimator, Vol,
+                    VolEstimator, apply_eigen_adjust, apply_vra)
 from tsmini.adjust import refit_last
 
 
@@ -117,7 +117,7 @@ def test_corr_eigen_adjust(ret):
 def test_eigen_adjust_with_custom_estimator(ret):
     """速い refit_last を登録していない estimator でも（遅いが）使える。推定し直しに渡した estimator が使われる"""
     @dataclasses.dataclass(frozen=True, repr=False)
-    class PlainCov(Estimator):
+    class PlainCov(RiskEstimator):
         h: float = 120
 
         def _initial(self, x):

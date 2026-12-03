@@ -18,21 +18,24 @@ module
   timeline     periods_per_year, asof, realize, month_ends
   core         TS, Dimensionless
   series       Position, Increment → {Change, SimpleReturn}, Vol, horizon_sum
-  matrix       MatrixTS → {Cov, Corr}
+  matrix       MatrixTS → {Cov, Corr, Exposure}
   ewma         EWMA(halflife, nw_lags)
   evaluation   standardize, bias, qlike, qlike_loss
   adjust       apply_vra, apply_eigen_adjust
-  estimators   Estimator → {VolEstimator, CovEstimator, CorrEstimator}
+  estimators   Estimator → RiskEstimator → {VolEstimator, CovEstimator, CorrEstimator}
+  regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}
   simulate     simulate_returns, simulate_changes, simulate_arma, simulate_garch, simulate_bekk,
                regime_path, sv_path
 """
 
 from .adjust import apply_eigen_adjust, apply_vra
 from .core import TS, Dimensionless
-from .estimators import CorrEstimator, CovEstimator, Estimator, VolEstimator
+from .estimators import CorrEstimator, CovEstimator, Estimator, RiskEstimator, VolEstimator
 from .evaluation import bias, qlike, qlike_loss, standardize
 from .ewma import EWMA
-from .matrix import Corr, Cov, MatrixTS
+from .matrix import Corr, Cov, Exposure, MatrixTS
+from .regression import (CrossSectionalFit, CrossSectionalRegression, TimeSeriesFit,
+                         TimeSeriesRegression)
 from .series import Change, Increment, Position, SimpleReturn, Vol, horizon_sum
 from .simulate import (regime_path, simulate_arma, simulate_bekk, simulate_changes, simulate_garch,
                        simulate_returns, sv_path)
@@ -41,8 +44,9 @@ from .timeline import PERIODS_PER_YEAR, asof, month_ends, periods_per_year, real
 __all__ = [
     "TS", "Dimensionless",
     "Position", "Increment", "Change", "SimpleReturn", "horizon_sum",
-    "Vol", "MatrixTS", "Cov", "Corr",
-    "EWMA", "Estimator", "VolEstimator", "CovEstimator", "CorrEstimator",
+    "Vol", "MatrixTS", "Cov", "Corr", "Exposure",
+    "EWMA", "Estimator", "RiskEstimator", "VolEstimator", "CovEstimator", "CorrEstimator",
+    "TimeSeriesRegression", "TimeSeriesFit", "CrossSectionalRegression", "CrossSectionalFit",
     "standardize", "bias", "qlike", "qlike_loss",
     "apply_vra", "apply_eigen_adjust",
     "simulate_returns", "simulate_changes", "simulate_arma", "simulate_garch", "simulate_bekk",

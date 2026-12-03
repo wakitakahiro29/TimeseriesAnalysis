@@ -17,37 +17,50 @@ from .series import Increment, Vol
 
 @dataclass(frozen=True, repr=False)
 class Estimator(ABC):
-    """推定の設定と手順（steps）だけを持つ。結果は fit が返す。
+    """推定の設定だけを持つ。結果は fit が返す。fit が受け取る data は、class ごとに決める"""
+
+    @abstractmethod
+    def fit(self, *args, **kwargs):
+        """data から推定した結果を返す"""
+
+    def _params(self) -> list[str]:
+        return [f"{fl.name}={getattr(self, fl.name)!r}" for fl in fields(self) if fl.repr]
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({', '.join(self._params())})"
+
+
+@dataclass(frozen=True, repr=False)
+class RiskEstimator(Estimator):
+    """ボラティリティ・共分散・相関の予測。設定に加えて、補正の手順（steps）を持つ。
     horizon：何期先までの予測か。結果の period を (0, horizon) にするだけで、数字（1 期あたり）は変えない"""
-    steps: tuple = field(default=(), kw_only=True)
-    horizon: int = field(default=1, kw_only=True)
+    steps: tuple = field(default=(), kw_only=True, repr=False)
+    horizon: int = field(default=1, kw_only=True, repr=False)
 
     def __post_init__(self):
         if int(self.horizon) != self.horizon or self.horizon < 1:
             raise ValueError(f"horizon は 1 以上の整数です（{self.horizon!r}）")
 
     @abstractmethod
-    def _initial(self, x: TS) -> TS:
-        """補正前の推定"""
+    def _initial(self, x: TS, **data) -> TS:
+        """補正前の推定。x のほかに使う data があれば、名前付きの引数で受け取る"""
 
-    def _then(self, fn, **kw) -> "Estimator":
+    def _then(self, fn, **kw) -> "RiskEstimator":
         """補正 fn(forecast, x, **kw) を steps の最後に足した、新しい estimator"""
         return replace(self, steps=self.steps + ((fn, kw),))
 
-    def fit(self, x: TS) -> TS:
-        y = self._initial(x)
+    def fit(self, x: TS, **data) -> TS:
+        y = self._initial(x, **data)
         y = y._new(y.data, period=(0, int(self.horizon)))   # 予測の期間 (t, t + horizon]
         for fn, kw in self.steps:
             y = fn(y, x, **kw)
         return y
 
+    def _params(self) -> list[str]:
+        return super()._params() + ([f"horizon={self.horizon}"] if self.horizon != 1 else [])
+
     def __repr__(self) -> str:
-        params = [f"{fl.name}={getattr(self, fl.name)!r}"
-                  for fl in fields(self) if fl.name not in ("steps", "horizon")]
-        if self.horizon != 1:
-            params.append(f"horizon={self.horizon}")
-        params = ", ".join(params)
-        parts = [f"{type(self).__name__}({params})"]
+        parts = [super().__repr__()]
         for fn, kw in self.steps:
             args = ", ".join(f"{k}={_short(v)}" for k, v in kw.items()
                              if not (k == "estimator" and v == replace(self, steps=())))   # 自分自身は省く
@@ -56,7 +69,7 @@ class Estimator(ABC):
 
 
 @dataclass(frozen=True, repr=False)
-class VolEstimator(Estimator):
+class VolEstimator(RiskEstimator):
     """σ_{a,t+1|t} を推定する。
     horizon = h の予測では、EWMA の nw_lags を h − 1 にすると、h 期の和の分散として正しい数字になる"""
     vol: EWMA = EWMA(84)
@@ -69,7 +82,7 @@ class VolEstimator(Estimator):
 
 
 @dataclass(frozen=True, repr=False)
-class CovEstimator(Estimator):
+class CovEstimator(RiskEstimator):
     """F_ij = σ_i C_ij σ_j 。σ は vol の EWMA、C は corr の EWMA から作る。
     horizon = h の予測では、EWMA の nw_lags を h − 1 にすると、h 期の和の分散として正しい数字になる"""
     vol: EWMA = EWMA(84)
@@ -94,7 +107,7 @@ class CovEstimator(Estimator):
 
 
 @dataclass(frozen=True, repr=False)
-class CorrEstimator(Estimator):
+class CorrEstimator(RiskEstimator):
     """C_ij を推定する"""
     corr: EWMA = EWMA(504)
 

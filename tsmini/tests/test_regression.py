@@ -1,0 +1,112 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from conftest import frame
+from tsmini import (EWMA, Change, Cov, CovEstimator, CrossSectionalRegression, Dimensionless, Exposure,
+                    SimpleReturn, TimeSeriesRegression)
+
+
+def _white_nw_se(X, e, lags):
+    """教科書どおりの (X'X)^-1 S (X'X)^-1"""
+    u = X * e[:, None]
+    S = u.T @ u
+    for d in range(1, lags + 1):
+        G = u[d:].T @ u[:-d]
+        S += (1 - d / (lags + 1)) * (G + G.T)
+    B = np.linalg.inv(X.T @ X)
+    return np.sqrt(np.diag(B @ S @ B))
+
+
+@pytest.mark.parametrize("lags", [0, 4])
+def test_time_series_regression_matches_textbook(lags):
+    rng = np.random.default_rng(0)
+    f = rng.standard_normal((300, 2))
+    y = 0.1 + f @ np.array([[1.0, 0.5, 0.0], [0.0, -1.0, 2.0]]) + rng.standard_normal((300, 3))
+    res = TimeSeriesRegression(nw_lags=lags).fit(Change(frame(y)), Change(frame(f, columns=["f0", "f1"])))
+    X = np.column_stack([np.ones(300), f])
+    b = np.linalg.lstsq(X, y, rcond=None)[0]
+    assert np.allclose(res.alpha, b[0]) and np.allclose(res.beta.T, b[1:])
+    assert list(res.beta.columns) == ["f0", "f1"] and list(res.beta.index) == ["c0", "c1", "c2"]
+    for a in range(3):
+        assert np.allclose(res.tstats.iloc[a], b[:, a] / _white_nw_se(X, y[:, a] - X @ b[:, a], lags))
+    assert type(res.resid) is Change and np.allclose(res.resid.data, y - X @ b)
+
+
+def test_time_series_regression_without_factors_is_mean(ret):
+    res = TimeSeriesRegression().fit(ret)
+    assert np.allclose(res.alpha, ret.data.mean()) and res.beta.shape == (5, 0)
+
+
+def test_signal_explains_next_period():
+    """予測（period (0, 1)）の説明変数は、次の期の y に並ぶ"""
+    s = np.random.default_rng(1).standard_normal((200, 1))
+    y = np.vstack([[[0.0]], 0.5 * s[:-1]])                     # y_t = 0.5 s_{t-1}
+    res = TimeSeriesRegression().fit(Change(frame(y)), Dimensionless(frame(s, columns=["s"]), period=(0, 1)))
+    assert np.allclose(res.beta, 0.5) and len(res.resid.data) == 199
+
+
+def test_regression_rejects_unalignable_and_collinear():
+    f = frame(np.random.default_rng(2).standard_normal((100, 1)))
+    y = Change(f)
+    with pytest.raises(ValueError, match="並べられる"):
+        TimeSeriesRegression().fit(y, Dimensionless(f))        # period (0, 0)：予測でも、同じ期間の実現でもない
+    with pytest.raises(ValueError, match="共線"):
+        TimeSeriesRegression().fit(y, Change(pd.concat({"a": f["c0"], "b": 2 * f["c0"]}, axis=1)))
+
+
+@pytest.fixture
+def panel():
+    """r_{a,t} = 0.01 + X_{ak,t-1} g_{k,t}（誤差なし）"""
+    rng = np.random.default_rng(3)
+    X, g = rng.standard_normal((400, 8, 2)), rng.standard_normal((400, 2)) * 0.01
+    X[:, :, 1] *= 1e9                                          # 単位が大きく違う exposure
+    g[:, 1] /= 1e9
+    r = np.zeros((400, 8))
+    r[1:] = 0.01 + np.einsum("tak,tk->ta", X[:-1], g[1:])
+    frames = {"value": frame(X[:, :, 0]), "size": frame(X[:, :, 1])}
+    return SimpleReturn(frame(r)), frames, g
+
+
+def test_cross_sectional_regression_uses_previous_exposure(panel):
+    ret, frames, g = panel
+    res = CrossSectionalRegression().fit(ret, Exposure.from_frames(frames))
+    assert type(res.coef) is SimpleReturn and res.coef.period == (-1, 0)
+    assert res.coef.names == ["const", "value", "size"]
+    assert np.allclose(res.coef.data["const"], 0.01)
+    assert np.allclose(res.coef.data["value"], g[1:, 0]) and np.allclose(res.coef.data["size"] * 1e9, g[1:, 1] * 1e9)
+    assert np.allclose(res.resid.data, 0)
+    assert isinstance(CovEstimator(vol=EWMA(60), corr=EWMA(60)).fit(res.coef), Cov)
+
+
+def test_cross_sectional_regression_with_missing_series(panel):
+    ret, frames, g = panel
+    r = ret.data
+    r.iloc[:200, 0] = np.nan                                   # 途中から上場
+    r.iloc[300, :6] = np.nan                                   # 系列が足りない時点
+    res = CrossSectionalRegression().fit(SimpleReturn(r), Exposure.from_frames(frames))
+    assert r.index[300] not in res.coef.data.index and len(res.coef.data) == 398
+    assert res.resid.data["c0"].isna().sum() == 199
+    assert np.allclose(res.coef.data["value"], np.delete(g[1:, 0], 299))
+
+
+def test_cross_sectional_regression_with_dummies(panel):
+    ret, frames, _ = panel
+    d = frames["value"] * 0
+    d.iloc[:, :4] = 1
+    x = Exposure.from_frames({"A": d, "B": 1 - d})
+    with pytest.raises(ValueError, match="intercept=False"):
+        CrossSectionalRegression().fit(ret, x)
+    res = CrossSectionalRegression(intercept=False).fit(ret, x)
+    assert np.allclose(res.coef.data["A"], ret.data.iloc[1:, :4].mean(axis=1))
+
+
+def test_from_matrices_keeps_series_added_later():
+    m = pd.DataFrame(1.0, index=["a", "b"], columns=["k"])
+    t = pd.bdate_range("2020-01-01", periods=2)
+    x = Exposure.from_matrices({t[0]: m.loc[["a"]], t[1]: m}, names=("a", "k"))
+    assert x.names == ["a", "b"] and x._matrix(t[1]).shape == (2, 1)
+
+
+def test_regression_repr():
+    assert repr(TimeSeriesRegression(nw_lags=5)) == "TimeSeriesRegression(nw_lags=5)"
