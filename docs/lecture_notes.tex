@@ -1,0 +1,359 @@
+% 作り直し方：docs で latexmk -lualatex lecture_notes.tex && latexmk -c
+% 図を作り直すとき：docs で ../.venv/bin/python figures.py
+\documentclass[11pt,a4paper]{ltjsarticle}
+\usepackage[margin=25mm]{geometry}
+\usepackage{amsmath,amssymb,bm,graphicx,booktabs,xcolor,fancyvrb}
+\usepackage[most]{tcolorbox}
+\usepackage[unicode,colorlinks,allcolors=blue!60!black]{hyperref}
+
+\graphicspath{{figures/}}
+\newcommand{\fn}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\av}[1]{\left\langle #1 \right\rangle}
+\newcommand{\hl}{H}
+\newtcolorbox{point}{enhanced,frame hidden,colback=blue!4,borderline west={2.5pt}{0pt}{blue!45!black},boxrule=0pt,arc=0pt,
+  left=3mm,right=3mm,top=1.5mm,bottom=1.5mm,before skip=3mm,after skip=4mm}
+\DefineVerbatimEnvironment{pycode}{Verbatim}{fontsize=\small,frame=leftline,rulecolor=\color{gray},framesep=3mm}
+
+\title{金融時系列のリスク推定\\[1mm]\large tsmini レクチャーノート}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\bigskip
+
+\section{はじめに}
+
+このノートは、ライブラリ tsmini が行っている計算の考え方と式をまとめたものです。線形代数と確率の基礎を前提にします。各節の終わりに、対応するコードを示します。
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+記号 & 意味 \\
+\midrule
+$r_{a,t}$ & 系列 $a$ の、期間 $(t-1,\,t]$ の return \\
+$\av{x}$,\; $\av{xy}_c$ & 平均、共分散 $\av{xy}-\av{x}\av{y}$ \\
+$\sigma_{a,t+1|t}$ & 時点 $t$ までの情報で予測した、次の 1 期のボラティリティ \\
+$F_{ij}$,\; $C_{ij}$ & 共分散、相関 \\
+$\Gamma(\Delta)$,\; $\rho(\Delta)$ & $\Delta$ 期ずらした自己共分散、自己相関 \\
+$N$,\; $T$,\; $K$ & 系列、時点、ファクターの数 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+和は省略せず、すべて $\sum$ で書きます。リスクの推定では return の平均を 0 とみなします。日次の平均は標準偏差の数\%しかなく、2 乗すると分散への影響は 0.1\% ほどだからです。
+
+\section{時間の扱い}
+
+\subsection{「分かった日」と「どの期間の値か」を分ける}
+
+時系列の間違いで一番多いのは、まだ知らないはずの情報を使ってしまう\textbf{先読み}です。tsmini では、行 $t$ を「その値が分かった日」と決め、どの期間の値かを $(a,b)$ で別に持ちます。行 $t$ の値は、期間 $(t+a,\,t+b]$ のものです。
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+値 & $(a,b)$ & 期間 \\
+\midrule
+実現した return & $(-1,0)$ & $(t-1,\,t]$ \\
+翌日のボラティリティの予測 & $(0,1)$ & $(t,\,t+1]$ \\
+21 日先までの予測 & $(0,21)$ & $(t,\,t+21]$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+予測を採点するときは、予測の期間に起きた return と比べます。行 $t$ の予測を行 $t$ の return と比べると、答えを見てから採点することになります。
+
+\subsection{リスクは $\sqrt{h}$ で伸びるか}
+
+$h$ 期の和 $R=\sum_{s=1}^{h} r_s$ の分散を計算します。$\Delta$ 期離れた組は $h-\Delta$ 個あり、順番を入れ替えたものも数えるので、
+\begin{equation}
+\av{R^2}_c=\sum_{s,s'}\av{r_s r_{s'}}_c=h\,\Gamma(0)+2\sum_{\Delta=1}^{h-1}(h-\Delta)\,\Gamma(\Delta).
+\end{equation}
+自己相関が無ければ第 1 項だけが残り、標準偏差は $\sqrt{h}$ 倍になります。ずれの大きさは、\textbf{分散比}で測ります。
+\begin{equation}
+\mathrm{VR}(h)=\frac{\av{R^2}_c}{h\,\Gamma(0)}=1+2\sum_{\Delta=1}^{h-1}\Bigl(1-\frac{\Delta}{h}\Bigr)\rho(\Delta)
+\label{eq:vr}
+\end{equation}
+
+\begin{point}
+$\mathrm{VR}(h)>1$ なら、$\sqrt{h}$ 倍ではリスクが足りません。取引の少ない資産でよく起きます。
+\end{point}
+
+\begin{pycode}
+plot_variance_ratio(ret, horizon=63)
+\end{pycode}
+
+\section{自己相関を見る}
+
+平均を引いた値を $d_t$ とすると、自己相関は
+\begin{equation}
+\hat\rho(\Delta)=\frac{\sum_t d_t\,d_{t-\Delta}}{\sum_t d_t^2}
+\end{equation}
+で推定します。本当の自己相関が 0 でも $\hat\rho$ は 0 になりません。では、どこまでが偶然の範囲でしょうか。
+
+過去から次の return の平均を予測できないなら、$t\neq s$ のとき $\av{d_t d_{t-\Delta}\,d_s d_{s-\Delta}}=0$ です。分子の分散には同じ時点の項だけが残り、
+\begin{equation}
+\mathrm{Var}\,\hat\rho(\Delta)\simeq\frac{\sum_t d_t^2\,d_{t-\Delta}^2}{\bigl(\sum_t d_t^2\bigr)^2}.
+\label{eq:null}
+\end{equation}
+$d_t$ の大きさがいつも同じなら、これは $1/T$ です。教科書の帯 $\pm1.96/\sqrt{T}$ はここから来ます。しかし金融データでは、大きな動きのあとに大きな動きが続きます。$d_t^2$ と $d_{t-\Delta}^2$ が一緒に大きくなるので、正しい帯はもっと広くなります \cite{lm}。
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{acf}
+\caption{自己相関。左が return、右がその絶対値。灰色は式 (\ref{eq:null}) による 95\% の範囲。A は系列相関が無く、B は値動きが数日に分かれて出る（ダミーデータ）。}
+\end{figure}
+
+右の列のように、絶対値の自己相関は長く残ります。つまり、\textbf{return の向きは予測しにくくても、大きさは予測できます}。次の節では、これを使ってボラティリティを予測します。
+
+\begin{pycode}
+plot_acf(ret, lags=40)
+\end{pycode}
+
+\section{ボラティリティの予測}
+
+\subsection{EWMA}
+
+最近の return ほど重く見て、2 乗を平均します。half-life $\hl$ は、重みが半分になるまでの期間です。
+\begin{equation}
+\sigma^2_{t+1|t}=\sum_{k\ge0}w_k\,r_{t-k}^2,\qquad w_k=(1-\lambda)\lambda^k,\qquad \lambda=2^{-1/\hl}
+\end{equation}
+同じことを、1 日ごとの更新としても書けます。
+\begin{equation}
+\sigma^2_{t+1|t}=\lambda\,\sigma^2_{t|t-1}+(1-\lambda)\,r_t^2
+\end{equation}
+
+\subsection{half-life の選び方}
+
+ボラティリティが一定で return が正規分布なら、推定の誤差は
+\begin{equation}
+\frac{\mathrm{Var}\,\hat\sigma^2}{\sigma^4}=2\sum_k w_k^2=\frac{2}{N_\mathrm{eff}},\qquad
+N_\mathrm{eff}=\frac{1+\lambda}{1-\lambda}\simeq\frac{2\hl}{\ln 2}\simeq2.9\,\hl
+\end{equation}
+です。$N_\mathrm{eff}$ は、実質的に何日分のデータを使っているかを表します。$\hat\sigma^2$ の相対誤差は $\sqrt{2/N_\mathrm{eff}}$、$\hat\sigma$ の相対誤差はその半分の $1/\sqrt{2N_\mathrm{eff}}$ です。
+
+\begin{center}
+\begin{tabular}{rrr}
+\toprule
+$\hl$（日） & $N_\mathrm{eff}$（日） & $\hat\sigma$ の相対誤差 \\
+\midrule
+10 & 29 & 13\% \\
+21 & 61 & 9\% \\
+84 & 242 & 5\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+$\hl$ を長くするとノイズは減りますが、ボラティリティの変化に遅れます。図 \ref{fig:hl} のように、ちょうどよい長さはその間にあります。最適な値はデータによって変わるので、次の節の QLIKE で比べて選びます。
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.72\linewidth]{halflife}
+\caption{half-life と予測の悪さ（真の $\sigma$ を使った場合との QLIKE の差）。灰色はノイズだけの理論値 $1/N_\mathrm{eff}$。右側で灰色から離れるのは、変化に遅れるため。}
+\label{fig:hl}
+\end{figure}
+
+\subsection{自己相関があるとき（Newey--West）}
+
+$h$ 期先までのリスクには、自己共分散も要ります。
+\begin{equation}
+\sigma^2=\Gamma(0)+2\sum_{\Delta=1}^{D}\Bigl(1-\frac{\Delta}{D+1}\Bigr)\Gamma(\Delta)
+\end{equation}
+$D=h-1$ とすると、式 (\ref{eq:vr}) の $\Gamma(0)\,\mathrm{VR}(h)$ とちょうど同じです。自己相関が無い系列に使うと、ノイズが増えるだけなので、必要な系列にだけ使います \cite{nw}。
+
+\begin{pycode}
+VolEstimator(vol=EWMA(21)).fit(ret)
+VolEstimator(vol=EWMA(84, nw_lags=20), horizon=21).fit(ret)   # 21 日先まで
+\end{pycode}
+
+\section{予測の評価}
+
+本当のボラティリティは観測できません。見えるのは return だけです。そこで、予測で割った値を使います。
+\begin{equation}
+z_t=\frac{r_t}{\sigma_{t|t-1}}
+\end{equation}
+\textbf{bias} は $z$ の標準偏差です。1 なら水準が合っていて、1 より大きければリスクの過小評価です。ただし、過大評価と過小評価が時期によって打ち消し合うと、bias は 1 のままです。そこで \textbf{QLIKE} も使います。
+\begin{equation}
+L=\av{z^2-\ln z^2}=\av{\frac{r^2}{\hat\sigma^2}+\ln\hat\sigma^2}-\av{\ln r^2}
+\end{equation}
+
+最後の項は予測によらないので、比べるときには関係ありません。$s=\hat\sigma^2/\sigma^2$ とおくと、本当の $\sigma$ を使った場合との差は
+\begin{equation}
+\frac1s+\ln s-1\;\ge0
+\end{equation}
+で、$s=1$ のときだけ 0 になります。つまり、\textbf{正しい予測が必ず一番良い点を取ります} \cite{patton}。return が正規分布なら、その点は $L=1+\gamma+\ln2\simeq2.27$ です（$\gamma\simeq0.577$ は Euler の定数）。
+
+\begin{point}
+QLIKE は過小評価に厳しい採点です。分散を半分と予測すると損は 0.31、2 倍と予測すると 0.19 です。
+\end{point}
+
+\begin{pycode}
+qlike(vol, ret)          # 小さいほど良い
+bias(vol, ret)           # 1 が理想
+\end{pycode}
+
+\section{共分散と最適化}
+
+\subsection{ボラティリティと相関を分けて推定する}
+
+共分散は、ボラティリティと相関の積です。
+\begin{equation}
+F_{ij}=\sigma_i\,C_{ij}\,\sigma_j
+\end{equation}
+ボラティリティは速く変わり、相関はゆっくり変わります。相関は組の数が多くノイズも大きいので、長い half-life で推定します。
+
+\subsection{最適化すると、リスクは過小評価される}
+\label{sec:opt}
+
+最小分散ポートフォリオ $w\propto\hat F^{-1}\bm 1$ は、たまたまリスクが小さく見える組み合わせを選びます。どのくらい過小評価になるかは計算できます \cite{pk}。$T$ 個の正規分布の return から $\hat F$ を推定し、$q=N/T$ とおきます。$N$ と $T$ が大きいとき、
+\begin{equation}
+\av{\hat F^{-1}}\simeq\frac{F^{-1}}{1-q},\qquad \av{\hat F^{-1}F\hat F^{-1}}\simeq\frac{F^{-1}}{(1-q)^3}
+\end{equation}
+です。本当の最小分散を $\sigma_*^2=1/(\bm 1^\top F^{-1}\bm 1)$ とすると、
+\begin{equation}
+\text{予測の分散}=\frac{1}{\bm 1^\top\hat F^{-1}\bm 1}\simeq(1-q)\,\sigma_*^2,\qquad
+\text{実際の分散}=\frac{\bm 1^\top\hat F^{-1}F\hat F^{-1}\bm 1}{(\bm 1^\top\hat F^{-1}\bm 1)^2}\simeq\frac{\sigma_*^2}{1-q}.
+\end{equation}
+
+\begin{point}
+最適化したポートフォリオでは、\;実際のボラティリティ $\div$ 予測 $\simeq 1/(1-N/T)$。\\
+銘柄の数がデータの数の半分なら、実際のリスクは予測の 2 倍です。
+\end{point}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.72\linewidth]{optimized_risk}
+\caption{最小分散ポートフォリオの、実際と予測のボラティリティの比。理論とシミュレーションはよく一致する。}
+\end{figure}
+
+\subsection{固有値調整}
+
+同じずれは、共分散の固有方向ごとにも現れます。固有値の小さい方向ほど、過小評価が大きくなります。そこで、ずれをシミュレーションで測って直します \cite{menchero}。
+
+\begin{enumerate}
+\item 推定した $F_{ij}$ を本当の共分散とみなし、擬似データを作る（経路 $s$）。
+\item 同じ推定法で推定し直し、固有値 $\hat\lambda^{(\alpha)}_s$ と固有ベクトル $w^{(\alpha)}_{s,i}$ を求める。
+\item 各固有方向の「本当の分散 $\div$ 推定した分散」を、経路で平均する。
+\begin{equation}
+\gamma^{(\alpha)}=a\left(\sqrt{\av{\frac{\sum_{ij}w^{(\alpha)}_{s,i}F_{ij}\,w^{(\alpha)}_{s,j}}{\hat\lambda^{(\alpha)}_s}}_{\!s}}-1\right)+1,\qquad a=1.4
+\end{equation}
+\item $F_{ij}=\sum_\alpha\lambda^{(\alpha)}v^{(\alpha)}_iv^{(\alpha)}_j$ の固有値を、$(\gamma^{(\alpha)})^2\lambda^{(\alpha)}$ に置き換える。
+\end{enumerate}
+
+$a$ は、擬似データに無い裾の厚さなどを補うための経験的な係数です。
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.72\linewidth]{eigen}
+\caption{固有方向ごとの、実際と予測のボラティリティの比。補正前（青）は小さい固有値ほど過小評価で、補正後（オレンジ）はほぼ 1。}
+\end{figure}
+
+\subsection{水準の補正（VRA）}
+
+市場全体のボラティリティが急に変わると、すべての予測が同じ向きに外れます。その日の外れ方 $B_t^2=\frac1N\sum_a z_{a,t}^2$ を EWMA でならし、分散全体に掛けます。
+\begin{equation}
+\kappa_t^2=\mathrm{EWMA}(B_t^2),\qquad F_{ij}\to\kappa_t^2\,F_{ij}
+\end{equation}
+
+\begin{pycode}
+CovEstimator(vol=EWMA(21), corr=EWMA(126)).eigen_adjust().vra().fit(ret)
+\end{pycode}
+
+\section{回帰}
+
+\subsection{係数と誤差}
+
+$y_t=\sum_k X_{tk}\beta_k+\varepsilon_t$ の最小二乗解は、$y$ の線形結合です。
+\begin{equation}
+b_k=\sum_t A_{kt}\,y_t,\qquad A=(X^\top X)^{-1}X^\top
+\label{eq:ols}
+\end{equation}
+$AX=1$ なので、$b_k-\beta_k=\sum_t h_{kt}$、$h_{kt}=A_{kt}\varepsilon_t$ です。誤差は各時点の寄与 $h_{kt}$ の和なので、その分散には前と同じ Newey--West が使えます。
+\begin{equation}
+\mathrm{Var}\,b_k\simeq\sum_t h_{kt}^2+2\sum_{d=1}^{D}\Bigl(1-\frac{d}{D+1}\Bigr)\sum_t h_{kt}\,h_{k,t-d}
+\end{equation}
+
+\subsection{時系列回帰：何で説明できるか}
+
+系列 $a$ ごとに、時間方向に回帰します。
+\begin{equation}
+r_{a,t}=\alpha_a+\sum_k\beta_{ak}f_{k,t}+\varepsilon_{a,t}
+\end{equation}
+$\beta$ はファクターへの感応度、$\alpha$ はファクターで説明できない成績です。
+
+\subsection{クロスセクション回帰：ファクターリターンを取り出す}
+
+時点 $t$ ごとに、銘柄方向に回帰します。$X_{ak,t-1}$ は、期間の初めに分かっていた特性（割安さ、規模など）です。
+\begin{equation}
+r_{a,t}=\sum_k X_{ak,t-1}\,g_{k,t}+\varepsilon_{a,t}
+\label{eq:cs}
+\end{equation}
+
+式 (\ref{eq:ols}) から、推定したファクターリターンは $\hat g_k=\sum_a A_{ka}r_a$ です。これは\textbf{重み $A_{ka}$ のポートフォリオの return} です。しかも $\sum_a A_{ka}X_{al}=\delta_{kl}$ なので、このポートフォリオはファクター $k$ だけに 1 の感応度を持ち、ほかのファクターには持ちません。
+
+\subsection{プレミアムの検定（Fama--MacBeth）}
+
+ファクターに平均的な報酬があるかは、$\hat g_{k,t}$ の時間平均が 0 と違うかで調べます。これは、定数項だけの時系列回帰と同じです \cite{fm}。
+
+\begin{pycode}
+cs = CrossSectionalRegression().fit(ret, exposure)
+TimeSeriesRegression(nw_lags=5).fit(cs.coef)        # alpha が平均、tstats が t 値
+TimeSeriesRegression(nw_lags=5).fit(portfolio, cs.coef)
+\end{pycode}
+
+\section{ファクターリスクモデル}
+
+銘柄が多いと、共分散を直接推定するにはデータが足りません。\ref{sec:opt} 節の $1/(1-N/T)$ が大きくなるからです。そこで式 (\ref{eq:cs}) を使います。ファクターリターンと固有の動きが無相関で、固有の動きどうしも無相関なら、
+\begin{equation}
+F_{ij}=\sum_{kl}X_{ik}\,G_{kl}\,X_{jl}+\delta_{ij}\,s_i^2
+\end{equation}
+です。$G_{kl}$ はファクターリターンの共分散、$s_i$ は残差のボラティリティです。推定する数は $N(N+1)/2$ 個から $K(K+1)/2+N$ 個に減ります。80 銘柄、3 ファクターなら、3,240 個から 86 個です。
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+最小分散ポートフォリオ（80 銘柄、ダミーデータ） & 実際 $\div$ 予測 & 予測（年率） \\
+\midrule
+共分散を直接推定 & 1.23 & 14.4\% \\
+ファクターモデル & 1.00 & 16.0\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+計算では、$G=\sum_m\lambda_m v_m v_m^\top$ から $L_{im}=\sum_k X_{ik}v_{km}\sqrt{\lambda_m}$ を作り、$L$ と $s$ だけを持ちます。$F=LL^\top+\mathrm{diag}(s^2)$ なので、$N\times N$ の行列を作らなくても、ポートフォリオのリスクを計算できます。
+\begin{equation}
+\sigma_P^2=\sum_m\Bigl(\sum_i w_iL_{im}\Bigr)^2+\sum_i w_i^2s_i^2
+\end{equation}
+
+\begin{pycode}
+model = FactorCovEstimator().fit(ret, exposure=exposure)
+model.portfolio_var(w)
+\end{pycode}
+
+\section{まとめ}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+知りたいこと & 使うもの & デモ \\
+\midrule
+データの癖 & \fn{plot_acf}、\fn{plot_variance_ratio} & \fn{01_explore} \\
+明日のリスク & \fn{VolEstimator}、\fn{CovEstimator} & \fn{02_risk} \\
+予測の良し悪し & \fn{qlike}、\fn{bias} & \fn{02_risk} \\
+リターンの中身 & \fn{TimeSeriesRegression} など & \fn{03_factors} \\
+銘柄が多いときのリスク & \fn{FactorCovEstimator} & \fn{03_factors} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{thebibliography}{9}
+\bibitem{nw} W. Newey and K. West (1987), A Simple, Positive Semi-Definite, Heteroskedasticity and Autocorrelation Consistent Covariance Matrix, \textit{Econometrica}.
+\bibitem{lm} A. Lo and C. MacKinlay (1988), Stock Market Prices Do Not Follow Random Walks, \textit{Review of Financial Studies}.
+\bibitem{patton} A. Patton (2011), Volatility Forecast Comparison Using Imperfect Volatility Proxies, \textit{Journal of Econometrics}.
+\bibitem{pk} S. Pafka and I. Kondor (2003), Noisy Covariance Matrices and Portfolio Optimization II, \textit{Physica A}.
+\bibitem{menchero} J. Menchero, J. Wang and D. Orr (2012), Improving Risk Forecasts for Optimized Portfolios, \textit{Financial Analysts Journal}.
+\bibitem{fm} E. Fama and J. MacBeth (1973), Risk, Return, and Equilibrium: Empirical Tests, \textit{Journal of Political Economy}.
+\end{thebibliography}
+
+\end{document}

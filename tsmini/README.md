@@ -16,6 +16,8 @@ pip install -e "./tsmini[plot]"      # 図が要らなければ pip install -e .
 2. [02_risk](../demo/02_risk.ipynb)：予測を比べて選び、今日のリスクを出す
 3. [03_factors](../demo/03_factors.ipynb)：リターンとリスクをファクターに分解する
 
+**レクチャーノート**：計算の考え方と式は [lecture_notes.pdf](../docs/lecture_notes.pdf) にまとめています。
+
 ## 1. すぐ使う
 
 ```python
