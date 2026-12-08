@@ -1,0 +1,17 @@
+# Python が自動で作るもの
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# notebook と LaTeX の作業ファイル
+.ipynb_checkpoints/
+docs/*.aux
+docs/*.log
+docs/*.fls
+docs/*.fdb_latexmk
+docs/*.out
+docs/*.toc
+
+.DS_Store

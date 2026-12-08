@@ -1,7 +1,7 @@
 # tsmini
 
 - 設計の原則は `tsmini/README.md` の 2 章にある。コードを変える前に読む
-- テスト（リポジトリの一番上で）：`.venv/bin/python -B -m pytest -q -p no:cacheprovider tsmini/tests`（`-B` は、git に入っている `.pyc` を書き換えないため）
+- テスト（リポジトリの一番上で）：`.venv/bin/python -m pytest -q tsmini/tests`
 - 日付を自分で `shift` しない。ずらしは `period` と `realize` に任せる
 - `Estimator` と `TS` は汎用に保つ。リスク固有の機能は `RiskEstimator` 以下に置く
 - 本体の依存は numpy、pandas、scipy、scikit-learn。matplotlib は `plot.py` の中だけで使う
