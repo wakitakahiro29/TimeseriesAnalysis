@@ -142,7 +142,8 @@ def test_eigen_adjust_lifts_smallest_eigenvalue(ret):
 def test_fast_refit_matches_fit_with_demean():
     R = np.random.default_rng(1).standard_normal((3, 600, 4)) * 0.01 + 0.003
     for e in [CovEstimator(vol=EWMA(84, nw_lags=2, demean=True), corr=EWMA(252, demean=True)),
-              CorrEstimator(corr=EWMA(252, nw_lags=2, demean=True))]:
+              CorrEstimator(corr=EWMA(252, nw_lags=2, demean=True, unbiased=True)),
+              CovEstimator(vol=EWMA(84, nw_lags=2, demean=True, unbiased=True), corr=EWMA(252, demean=True))]:
         assert np.allclose(refit_last(e, R), refit_last.dispatch(object)(e, R))
 
 
@@ -154,3 +155,19 @@ def test_ewma_demean_removes_drift():
     assert abs(EWMA(5000).var(x).iloc[-1, 0] - 2) < 0.15
     c = EWMA(5000, demean=True).cov(x)
     assert abs(c.data.iloc[-1, 0] - 1.0) < 0.1
+
+
+def test_ewma_unbiased():
+    """平均を引くと分散は (1 − Σw²) 倍に縮む。unbiased=True なら、独立な data で期待値が真の分散になる"""
+    idx = pd.bdate_range("2000-01-03", periods=60)
+    X = np.random.default_rng(3).standard_normal((60, 4000)) + 5.0
+    x = Change(pd.DataFrame(X, index=idx))
+    w = 2.0 ** (-np.arange(60)[::-1] / 10)
+    w /= w.sum()
+    biased = EWMA(10, demean=True).var(x).iloc[-1].mean()
+    unbiased = EWMA(10, demean=True, unbiased=True).var(x).iloc[-1].mean()
+    assert abs(biased - (1 - (w**2).sum())) < 0.03 and abs(unbiased - 1) < 0.03
+    assert np.allclose(EWMA(10, demean=True, unbiased=True).cov(Change(x.data.iloc[:, :3])).data.iloc[-1].to_numpy()[[0, 4, 8]],
+                       EWMA(10, demean=True, unbiased=True).var(x).iloc[-1, :3])
+    with pytest.raises(ValueError, match="demean"):
+        EWMA(10, unbiased=True)

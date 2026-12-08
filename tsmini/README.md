@@ -15,6 +15,7 @@ pip install -e "./tsmini[plot]"      # 図が要らなければ pip install -e .
 1. [01_explore](../demo/01_explore.ipynb)：データの癖を見つけて、推定の設定を決める
 2. [02_risk](../demo/02_risk.ipynb)：予測を比べて選び、今日のリスクを出す
 3. [03_factors](../demo/03_factors.ipynb)：リターンとリスクをファクターに分解する
+4. [04_tests](../demo/04_tests.ipynb)：重み付きの回帰と、残差の検定（モザイク検定、wild bootstrap）
 
 **レクチャーノート**：計算の考え方と式は [lecture_notes.pdf](../docs/lecture_notes.pdf) にまとめています。
 
@@ -68,7 +69,7 @@ TS (abstract)                       data は1期あたり、年率化は time_po
 └── Dimensionless        p = 0      (0, 0)    z、qlike など（評価の結果は実現と同じ period）
 ```
 
-- `Increment` の data は、0 のまわりで揺れる量にしてください（推定は平均を 0 とみなします）。平均が無視できないときは `EWMA(..., demean=True)` を使います（5 章）。
+- `Increment` の data は、0 のまわりで揺れる量にしてください（推定は平均を 0 とみなします）。平均が無視できないときは `EWMA(..., demean=True, unbiased=True)` を使います（5 章）。
 - 入力の data に欠損は無い前提です（前処理で埋めておきます。library は check しません）。例外はクロスセクション回帰で、系列の増減を NaN で表せます（10 章）。library が返す TS にも NaN の行はありません（推定できない最初の行は、返す前に落とします）。
 - 行は、日付の古い順に並べ替えて持ちます（新しい順の data を渡しても同じ結果になります）。
 - `apply(fn, cls=None)` は既定で `Dimensionless` を返します。型を保つときは `cls` を明示します。
@@ -116,7 +117,7 @@ Estimator (abstract)                設定と fit だけ。fit が受け取る d
 - method は補正を `steps` に足すだけで、計算は `fit(x)` で初めて行います。順番は書いた順です。
 - chain の `eigen_adjust()` は、simulation の推定に「その estimator 自身」（補正の steps を除く）を使います。`CovEstimator` では必ず全期間で補正し、`dates` は渡せません。時点を絞ると返る `Cov` にその時点しか残らず、後ろの `vra` が過去の予測を使えなくなるからです。時点を絞りたいとき（例：最後の日だけ）は、`apply_eigen_adjust(cov, ret, estimator, dates=[...])` を外から呼びます。
 - chain で書いても、`apply_vra(apply_eigen_adjust(cov, ret), ret)` のように外から掛けても、結果は同じです。
-- `EWMA(halflife, nw_lags=0, demean=False)`：指数加重。既定では平均を 0 とみなします。`demean=True` なら、同じ重みの平均 m_i を使って Γ_ij − m_i m_j にします（NW の lag の項からも引きます。自由度の補正はしません）。`nw_lags` > 0 で Newey–West（Bartlett weight）の補正が入ります。推定できない最初の行（warm-up）は返しません。`VolEstimator` は vol の half-life の分、`CovEstimator` は vol と corr の長いほうの half-life の分だけ短くなり、`vra()` はさらに最初の 1 行が落ちます。
+- `EWMA(halflife, nw_lags=0, demean=False, unbiased=False)`：指数加重。既定では平均を 0 とみなします。`demean=True` なら、同じ重みの平均 m_i を使って Γ_ij − m_i m_j にします（NW の lag の項からも引きます）。平均も同じデータから推定するので、分散は (1 − Σ_s w_s²) 倍に縮みます（w は和が 1 の重み。half-life 6 で約 6%、84 で約 0.4%）。`unbiased=True` はこれを 1 / (1 − Σw²) 倍して戻します（独立なデータで lag 0 は不偏。lag の項にも同じ倍率をかける近似です）。`unbiased` は `demean=True` のときだけ使えます。`nw_lags` > 0 で Newey–West（Bartlett weight）の補正が入ります。推定できない最初の行（warm-up）は返しません。`VolEstimator` は vol の half-life の分、`CovEstimator` は vol と corr の長いほうの half-life の分だけ短くなり、`vra()` はさらに最初の 1 行が落ちます。
 
 ## 6. 拡張
 

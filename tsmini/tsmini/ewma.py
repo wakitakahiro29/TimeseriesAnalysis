@@ -16,10 +16,29 @@ class EWMA:
     """Γ^(Δ)_{ij,t} = Σ_{s≤t} w_{t−s} f_{i,s} f_{j,s−Δ},  w_k ∝ 2^(−k/halflife)
     F_ij = Γ^(0)_ij + Σ_{Δ=1}^{D} (1 − Δ/(D+1)) (Γ^(Δ)_ij + Γ^(Δ)_ji)   （D = nw_lags）
     demean = True なら、Γ^(Δ)_ij から m_i m_j を引く（m は同じ重みの平均 Σ_{s≤t} w_{t−s} f_s）。
+    unbiased = True なら（demean のときだけ）、F を 1 / (1 − Σ_s w_s²) 倍する（w は和が 1 の重み）。
+    f が独立なら Γ^(0) は不偏になる。lag の項にも同じ倍率をかける（こちらは近似）。
     行 t は時点 t までの data だけを使う。推定できない最初の行（warm-up）は返さない。"""
     halflife: float
     nw_lags: int = 0
     demean: bool = False
+    unbiased: bool = False
+
+    def __post_init__(self):
+        if self.unbiased and not self.demean:
+            raise ValueError("unbiased は demean=True のときだけ使えます（平均 0 とみなす推定は、もともと不偏です）")
+
+    def _correction(self, n: np.ndarray) -> np.ndarray:
+        """n 個の data の重みで、1 / (1 − Σ w²)（w は和が 1）。n = 1 では決まらないので NaN"""
+        lam = 2.0 ** (-1 / self.halflife)
+        s1, s2 = (1 - lam**n) / (1 - lam), (1 - lam ** (2 * n)) / (1 - lam**2)   # Σ w、Σ w²（和を 1 にする前）
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(n > 1, 1 / (1 - s2 / s1**2), np.nan)
+
+    def _unbias(self, F: pd.DataFrame) -> pd.DataFrame:
+        if not self.unbiased:
+            return F
+        return F.mul(self._correction(np.arange(1, len(F) + 1)), axis=0)
 
     def _mean(self, X: pd.DataFrame) -> pd.DataFrame:
         return X.ewm(halflife=self.halflife, min_periods=int(self.halflife)).mean()
@@ -34,7 +53,7 @@ class EWMA:
         var = self._mean(f * f) - mm
         for d in range(1, self.nw_lags + 1):
             var = var + self._nw(d) * 2 * (self._mean(f * f.shift(d)) - mm)
-        return var.dropna(how="all")                           # warm-up の行は返さない
+        return self._unbias(var).dropna(how="all")                           # warm-up の行は返さない
 
     def vol(self, x: Increment) -> Vol:
         return Vol(np.sqrt(self.var(x)), x.freq)
@@ -59,7 +78,7 @@ class EWMA:
             G = gamma(f.shift(d))
             G_T = G.set_axis(cols.swaplevel(), axis=1)[cols]   # Γ^(Δ)_ji
             F = F + self._nw(d) * (G + G_T)
-        return Cov(F.dropna(how="all"), x.freq)                # warm-up の行は返さない
+        return Cov(self._unbias(F).dropna(how="all"), x.freq)                # warm-up の行は返さない
 
     # ---- simulation 用：多数の path の「最後の行」だけをまとめて計算する ----
     def _weights(self, T: int) -> np.ndarray:
@@ -81,7 +100,7 @@ class EWMA:
             wd = w[d:]
             G = np.swapaxes(R[:, d:] * wd[:, None], 1, 2) @ R[:, :-d] / wd.sum() - mm   # Γ^(Δ)_ij
             F = F + self._nw(d) * (G + np.swapaxes(G, 1, 2))
-        return F
+        return F * self._correction(np.array(T)) if self.unbiased else F
 
     def last_var(self, R: np.ndarray) -> np.ndarray:
         """R: (path, 時点, 系列) → 各 path の最後の行の分散（var(x) の最後の行と同じ値）"""
