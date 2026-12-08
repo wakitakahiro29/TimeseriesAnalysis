@@ -18,9 +18,13 @@ from .timeline import realize
 # 共通の計算
 # ============================================================
 
-def _ols(X: np.ndarray) -> np.ndarray | None:
-    """X: (観測 n, 説明変数 k) → A_kn。係数は b_k = A_kn y_n。
+def _ols(X: np.ndarray, w: np.ndarray | None = None) -> np.ndarray | None:
+    """X: (観測 n, 説明変数 k) → A_kn。係数は b_k = A_kn y_n。w を渡すと重み付き（Σ_n w_n ε_n² を最小にする）。
     係数が 1 つに決まらないとき（観測が足りない、説明変数が共線）は None"""
+    if w is not None:
+        s = np.sqrt(w)
+        A = _ols(X * s[:, None])
+        return None if A is None else A * s[None, :]             # (X'WX)⁻¹ X'W
     scale = np.sqrt((X**2).sum(axis=0))                        # 説明変数の単位の差で、共線と間違えないため
     if X.shape[0] <= X.shape[1] or (scale == 0).any():
         return None
@@ -93,6 +97,28 @@ class TimeSeriesRegression(Estimator):
 # ============================================================
 
 @dataclass(frozen=True)
+class CrossSection:
+    """全時点の、時点ごとの回帰。g_t = A_t r_t、残差は r_t − X_t g_t（a は系列、k は説明変数）。
+    回帰に使わないマス（ok が False）は、X と A を 0 にしてある"""
+    index: pd.Index
+    names: list
+    factors: list
+    R: np.ndarray                                              # t × a
+    X: np.ndarray                                              # t × a × k
+    A: np.ndarray                                              # t × k × a
+    ok: np.ndarray                                             # t × a : その時点の回帰に使う系列
+    done: np.ndarray                                           # t : 係数が決まった時点
+
+    def coef(self, R: np.ndarray) -> np.ndarray:
+        """t × a の R（使わないマスは何でもよい）→ t × k の係数"""
+        return np.einsum("tka,ta->tk", self.A, np.where(self.ok, R, 0))
+
+    def resid(self, R: np.ndarray) -> np.ndarray:
+        """t × a の R → 同じ回帰の残差（使わないマスは NaN）"""
+        return np.where(self.ok, R - np.einsum("tak,tk->ta", self.X, self.coef(R)), np.nan)
+
+
+@dataclass(frozen=True)
 class CrossSectionalFit:
     """クロスセクション回帰の結果。どちらも y と同じ型・同じ period"""
     coef: Increment                                            # t × k : ファクターリターン g_{k,t}
@@ -102,7 +128,8 @@ class CrossSectionalFit:
 @dataclass(frozen=True, repr=False)
 class CrossSectionalRegression(Estimator):
     """時点 t ごとに y_{a,t} = X_{ak,t-1} g_{k,t} + ε_{a,t}（exposure は期間の初めに分かっていたもの）
-    intercept = True なら定数項 "const" を足す。業種 dummy のように、足すと 1 になる exposure があるときは False にする"""
+    intercept = True なら定数項 "const" を足す。業種 dummy のように、足すと 1 になる exposure があるときは False にする。
+    weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）"""
     intercept: bool = True
 
     def design(self, X: pd.DataFrame, exposure: Exposure, names: list) -> tuple[np.ndarray, list]:
@@ -114,26 +141,45 @@ class CrossSectionalRegression(Estimator):
             factors = ["const", *factors]
         return Z, factors
 
-    def fit(self, y: Increment, exposure: Exposure) -> CrossSectionalFit:
-        """y や exposure が NaN の系列は、その時点の回帰から外す。係数が決まらない時点は返さない"""
+    def inputs(self, y: Increment, exposure: Exposure, weights: TS | None = None):
+        """y、exposure、weights を並べる → (時点, 系列の名前, 説明変数の名前, R_ta, X_tak, W_ta か None)"""
         _check_increment(y)
         if not isinstance(exposure, Exposure):
             raise TypeError(f"exposure は Exposure です（{type(exposure).__name__} が渡されました）")
         X, Y = _align(exposure, y)
         names = [a for a in y.names if a in exposure.names]
-        X, factors = self.design(X, exposure, names)
-        R = Y[names].to_numpy(float)
-        ok = np.isfinite(R) & np.isfinite(X).all(axis=2)
-        g, e = np.full((len(Y), len(factors)), np.nan), np.full(R.shape, np.nan)
-        for t in range(len(Y)):
-            X_t, r_t = X[t, ok[t]], R[t, ok[t]]
-            A = _ols(X_t)
-            if A is not None:
-                g[t] = A @ r_t
-                e[t, ok[t]] = r_t - X_t @ g[t]
-        done = np.isfinite(g).all(axis=1)
+        W = None
+        if weights is not None:
+            if not isinstance(weights, TS) or isinstance(weights, MatrixTS):
+                raise TypeError(f"weights は t × a の TS です（{type(weights).__name__} が渡されました）")
+            Wd, Yw = _align(weights, y)
+            t = Y.index.intersection(Yw.index)
+            X, Y, W = X.loc[t], Y.loc[t], Wd.loc[t].reindex(columns=names).to_numpy(float)
+            if (W < 0).any():
+                raise ValueError("weights は 0 以上です")
+        Z, factors = self.design(X, exposure, names)
+        return Y.index, names, factors, Y[names].to_numpy(float), Z, W
+
+    def cross_section(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> CrossSection:
+        """時点ごとの回帰を作る。y、exposure、weights が NaN の系列は、その時点の回帰から外す"""
+        index, names, factors, R, Z, W = self.inputs(y, exposure, weights)
+        ok = np.isfinite(R) & np.isfinite(Z).all(axis=2)
+        if W is not None:
+            ok &= np.isfinite(W)
+        T, N, K = Z.shape
+        A, done = np.zeros((T, K, N)), np.zeros(T, bool)
+        for t in range(T):
+            A_t = _ols(Z[t, ok[t]], None if W is None else W[t, ok[t]])
+            if A_t is not None:
+                A[t][:, ok[t]], done[t] = A_t, True
         if not done.any():
             raise ValueError("係数が決まる時点がありません（系列が足りないか、exposure が共線です。"
                              "業種 dummy などがあるときは intercept=False にします）")
-        return CrossSectionalFit(coef=y._new(pd.DataFrame(g, index=Y.index, columns=factors)[done]),
-                                 resid=y._new(pd.DataFrame(e, index=Y.index, columns=names)[done]))
+        return CrossSection(index, names, factors, R, np.where(ok[:, :, None], Z, 0), A, ok, done)
+
+    def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> CrossSectionalFit:
+        """係数が決まらない時点は返さない"""
+        cs = self.cross_section(y, exposure, weights)
+        d = cs.done
+        return CrossSectionalFit(coef=y._new(pd.DataFrame(cs.coef(cs.R)[d], index=cs.index[d], columns=cs.factors)),
+                                 resid=y._new(pd.DataFrame(cs.resid(cs.R)[d], index=cs.index[d], columns=cs.names)))

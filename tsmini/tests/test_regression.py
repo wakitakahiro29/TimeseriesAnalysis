@@ -110,3 +110,36 @@ def test_from_matrices_keeps_series_added_later():
 
 def test_regression_repr():
     assert repr(TimeSeriesRegression(nw_lags=5)) == "TimeSeriesRegression(nw_lags=5)"
+
+
+def test_weighted_cross_sectional_regression(panel):
+    """重みを付けると (X'WX)⁻¹X'W r。重みが全部同じなら、付けないときと同じ。NaN の重みは、その系列を外す"""
+    ret, frames, _ = panel
+    rng = np.random.default_rng(5)
+    r = ret.data + rng.standard_normal(ret.data.shape) * 0.01
+    x = Exposure.from_frames(frames)
+    w = pd.DataFrame(rng.uniform(0.5, 2, r.shape), index=r.index, columns=r.columns)
+    w.iloc[:, 0] = np.where(np.arange(len(w)) % 2, np.nan, w.iloc[:, 0])
+    res = CrossSectionalRegression().fit(SimpleReturn(r), x, Dimensionless(w, period=(0, 1)))
+    t = 10                                                     # r の行 t は、行 t − 1 の exposure と重みを使う
+    X = np.column_stack([np.ones(8), frames["value"].iloc[t - 1], frames["size"].iloc[t - 1]])
+    W = w.iloc[t - 1].to_numpy()
+    keep = np.isfinite(W)
+    sw = np.sqrt(W[keep])
+    b = np.linalg.lstsq(X[keep] * sw[:, None], r.iloc[t].to_numpy()[keep] * sw, rcond=None)[0]
+    assert np.allclose(res.coef.data.loc[r.index[t]], b, rtol=1e-6)
+    assert np.isnan(res.resid.data.iloc[t - 1, 0]) and np.isfinite(res.resid.data.iloc[t - 2, 0])
+    e = r.iloc[t].to_numpy()[keep] - X[keep] @ b               # 残差は重みを掛けない
+    assert np.allclose(res.resid.data.loc[r.index[t]].dropna(), e)
+    same = CrossSectionalRegression().fit(SimpleReturn(r), x, Dimensionless(pd.DataFrame(3.0, index=w.index, columns=w.columns), period=(0, 1)))
+    plain = CrossSectionalRegression().fit(SimpleReturn(r), x)
+    assert np.allclose(same.coef.data, plain.coef.data)
+
+
+def test_weights_must_be_nonnegative(panel):
+    ret, frames, _ = panel
+    w = ret.data * 0 - 1
+    with pytest.raises(ValueError, match="0 以上"):
+        CrossSectionalRegression().fit(ret, Exposure.from_frames(frames), Dimensionless(w, period=(0, 1)))
+    with pytest.raises(TypeError, match="weights"):
+        CrossSectionalRegression().fit(ret, Exposure.from_frames(frames), w)

@@ -68,7 +68,7 @@ TS (abstract)                       data は1期あたり、年率化は time_po
 └── Dimensionless        p = 0      (0, 0)    z、qlike など（評価の結果は実現と同じ period）
 ```
 
-- `Increment` の data は、0 のまわりで揺れる量にしてください（推定は平均を 0 とみなします）。
+- `Increment` の data は、0 のまわりで揺れる量にしてください（推定は平均を 0 とみなします）。平均が無視できないときは `EWMA(..., demean=True)` を使います（5 章）。
 - 入力の data に欠損は無い前提です（前処理で埋めておきます。library は check しません）。例外はクロスセクション回帰で、系列の増減を NaN で表せます（10 章）。library が返す TS にも NaN の行はありません（推定できない最初の行は、返す前に落とします）。
 - 行は、日付の古い順に並べ替えて持ちます（新しい順の data を渡しても同じ結果になります）。
 - `apply(fn, cls=None)` は既定で `Dimensionless` を返します。型を保つときは `cls` を明示します。
@@ -116,7 +116,7 @@ Estimator (abstract)                設定と fit だけ。fit が受け取る d
 - method は補正を `steps` に足すだけで、計算は `fit(x)` で初めて行います。順番は書いた順です。
 - chain の `eigen_adjust()` は、simulation の推定に「その estimator 自身」（補正の steps を除く）を使います。`CovEstimator` では必ず全期間で補正し、`dates` は渡せません。時点を絞ると返る `Cov` にその時点しか残らず、後ろの `vra` が過去の予測を使えなくなるからです。時点を絞りたいとき（例：最後の日だけ）は、`apply_eigen_adjust(cov, ret, estimator, dates=[...])` を外から呼びます。
 - chain で書いても、`apply_vra(apply_eigen_adjust(cov, ret), ret)` のように外から掛けても、結果は同じです。
-- `EWMA(halflife, nw_lags=0)`：平均 0 の指数加重。`nw_lags` > 0 で Newey–West（Bartlett weight）の補正が入ります。推定できない最初の行（warm-up）は返しません。`VolEstimator` は vol の half-life の分、`CovEstimator` は vol と corr の長いほうの half-life の分だけ短くなり、`vra()` はさらに最初の 1 行が落ちます。
+- `EWMA(halflife, nw_lags=0, demean=False)`：指数加重。既定では平均を 0 とみなします。`demean=True` なら、同じ重みの平均 m_i を使って Γ_ij − m_i m_j にします（NW の lag の項からも引きます。自由度の補正はしません）。`nw_lags` > 0 で Newey–West（Bartlett weight）の補正が入ります。推定できない最初の行（warm-up）は返しません。`VolEstimator` は vol の half-life の分、`CovEstimator` は vol と corr の長いほうの half-life の分だけ短くなり、`vra()` はさらに最初の 1 行が落ちます。
 
 ## 6. 拡張
 
@@ -207,6 +207,7 @@ res.alpha, res.beta, res.tstats, res.resid
 exposure = Exposure.from_frames({"value": value, "size": size})   # それぞれ t × a の DataFrame
 res = CrossSectionalRegression().fit(ret, exposure)
 res.coef, res.resid                              # ファクターリターン g と残差（どちらも ret と同じ型）
+res = CrossSectionalRegression().fit(ret, exposure, weights=Dimensionless(np.sqrt(mcap), period=(0, 1)))   # 重み付き
 
 TimeSeriesRegression(nw_lags=5).fit(res.coef)    # Fama–MacBeth：g の平均（alpha）と t 値
 CovEstimator().fit(res.coef)                     # ファクターの共分散
@@ -215,6 +216,7 @@ CovEstimator().fit(res.coef)                     # ファクターの共分散
 - **時点**：自分で `shift` しません。説明変数の period が y と同じなら同じ時点どうし、予測（例：(0, 1)）なら次の期の y と並べます。翌期を説明する signal は `Dimensionless(df, period=(0, 1))` のように渡します。
 - **時系列回帰の残差**：係数を全期間で推定するので、残差は先の data を含みます。過去の予測の評価には使えません。
 - **欠損**：クロスセクション回帰では、y か exposure が NaN の系列を、その時点の回帰から外します。係数が決まらない時点は返しません。
+- **重み**：`weights` を渡すと、時点ごとに Σ_a w_a ε_a² を最小にします（例：Barra の時価総額の平方根）。exposure と同じく、期間の初めに分かっていた値として period=(0, 1) で渡します。NaN の重みの系列は、その時点の回帰から外します。負の重みはエラーです。残差は重みを掛けない r − X g です。
 - **定数項**：クロスセクション回帰は、既定で定数項 `"const"` を足します。業種 dummy のように足すと 1 になる exposure があるときは、`intercept=False` にします。
 
 ## 11. 探索的データ分析
@@ -256,6 +258,7 @@ model.to_cov([date])                         # 最適化などで N × N の行�
 F_ij = X_ik G_kl X_jl + δ_ij s_i²      G：ファクターリターンの共分散、s：残差のボラティリティ
 ```
 
+- **重み**：回帰に重みを付けるときは `est.fit(ret, exposure=exposure, weights=weights)` とします。
 - **補正**：`.vra()` は全体に付けられます。固有値調整は `factor=CovEstimator().eigen_adjust()` のように、ファクターの共分散に付けます。
 - **時点**：時点 t の予測には、t で分かっている最新の exposure を使います。exposure は月次でもかまいません。
 - **上場したばかりの銘柄**：固有のボラティリティが推定できるまで NaN です。保有が 0 なら、portfolio のリスクは計算できます。
@@ -267,12 +270,40 @@ F_ij = X_ik G_kl X_jl + δ_ij s_i²      G：ファクターリターンの共�
 ```python
 res = MosaicTest(statistic=MMC(), block=10, n_perm=999, n_jobs=-1).fit(ret, exposure)
 res.pvalue                       # 小さければ「共通の動きが残っている」
-res.statistic, res.null          # 実データの統計量と、並べ替えで作った null 分布
+res.statistic, res.null          # 実データの統計量と、並べ替えで作った null 分布（結果は TestResult）
+MosaicTest().fit(ret, exposure, weights)   # 重み付きの回帰（10 章）。重みも block の初めの値を使う
 ```
 
 - **仮説**：H0 は「ε は系列の間で独立で、`block` 日の中では各系列の分布が変わらない」。ボラティリティは block をまたいで変わってかまいません。
 - **手順**：block ごとに系列をランダムに D = max(2, ⌈N / (`group_size` × K)⌉) グループに分け、タイル（block × グループ）ごとにその系列だけで回帰します。null 分布は、タイルの中で日をまとめて並べ替えて作ります。回帰の誤差はタイルの中に閉じ込められるので、H0 の下で p 値は正確です。
 - **統計量**：`MMC()`（各系列の最大の絶対相関の平均）、`MaxEig()`（第 1 主成分の割合）、`SparsePCAR2(n_components, alpha)`。残差の行列（日 × 系列、NaN は使わないマス）を受け取って数を返す関数なら、自分で書いたものも渡せます。正規化は、受け取った行列から毎回計算してください。
-- **exposure**：block の初めに分かっているものを、block の中で使います（日ごとに変わると、並べ替えが正確でなくなるため）。
+- **exposure と重み**：block の初めに分かっているものを、block の中で使います（日ごとに変わると、並べ替えが正確でなくなるため）。
 - **欠損**：block の途中で欠ける系列は、その block では使いません。
 - **再現性**：`seed` が同じなら、`n_jobs` を変えても結果は同じです。
+
+## 14. 残差の wild bootstrap 検定
+
+何をしたいか：13 章と同じ問いを、全系列で 1 本の回帰（ふつうの Barra の回帰）のまま調べます。
+
+```python
+res = WildBootstrapTest(statistic=MaxEig(), n_boot=999, n_jobs=-1).fit(ret, exposure)   # weights も渡せる
+res.pvalue, res.statistic, res.null, res.resid   # TestResult（13 章と同じ型）
+```
+
+1. r*_{at} = Σ_k X_{ak} f̂_{kt} + ξ_{at} û_{at} を作る（ξ は平均 0、分散 1 の乱数）
+2. r* に同じ回帰をかけて、残差 u* を得る
+3. 統計量 S(u*) を `n_boot` 回計算し、p = (1 + #{S(u*) ≥ S(û)}) / (n_boot + 1)
+
+- **計算**：X f̂ は回帰で消えるので、u*_t = (I − X_t A_t)(ξ_t ∘ û_t) を直接計算します（A_t は時点 t の回帰の係数行列）。
+- **ξ**：`multiplier="rademacher"`（±1、既定）か `"normal"`。
+- **leverage**：`leverage=True`（既定）なら、û_{at} を √(1 − h_{at}) で割ってから使います（h_t = diag(X_t A_t)。回帰で縮んだ分散を戻す）。
+- **モザイク検定との違い**：p 値は近似です。真の ε の符号を入れ替えれば正確ですが、使えるのは回帰で射影した û だけで、同じ射影をもう一度かけると null 分布が下にずれます。ずれは K / N が大きいほど大きく、統計量にもよります。H0 の下で p ≤ 0.1 になる割合（模擬データ、各 300 回）は次のとおりです。
+
+| T × N, K | `MaxEig()` | `MMC()` |
+|---|---|---|
+| 200 × 40, 2 | 0.22 | 0.13 |
+| 250 × 100, 5 | 0.15 | 0.09 |
+| 250 × 300, 10 | 0.11 | 0.11 |
+| 250 × 300, 30 | 0.21 | 0.14 |
+
+  `MaxEig()` で K / N が大きいとき（業種 dummy の多いモデルなど）は、棄却しすぎます。正確な p 値が要るときは、モザイク検定を使います。

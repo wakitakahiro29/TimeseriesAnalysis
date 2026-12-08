@@ -25,7 +25,8 @@ module
   estimators   Estimator → RiskEstimator → {VolEstimator, CovEstimator, CorrEstimator}
   regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}
   factor       RiskEstimator → FactorCovEstimator（ファクターリスクモデル）
-  mosaic       MosaicTest（統計量 MMC, MaxEig, SparsePCAR2）
+  mosaic       MosaicTest（統計量 MMC, MaxEig, SparsePCAR2）と、検定の結果 TestResult
+  bootstrap    WildBootstrapTest（残差の wild bootstrap 検定）
   explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
   plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag（matplotlib が必要）
   simulate     simulate_returns, simulate_changes, simulate_arma, simulate_garch, simulate_bekk,
@@ -33,6 +34,7 @@ module
 """
 
 from .adjust import apply_eigen_adjust, apply_vra
+from .bootstrap import WildBootstrapTest
 from .core import TS, Dimensionless
 from .estimators import CorrEstimator, CovEstimator, Estimator, RiskEstimator, VolEstimator
 from .evaluation import bias, qlike, qlike_loss, standardize
@@ -41,9 +43,9 @@ from .explore import (acf, acf_null_var, cross_corr, cross_corr_null_var, qq, va
                       variance_ratio_null_var)
 from .factor import FactorCovEstimator
 from .matrix import Corr, Cov, Exposure, FactorCov, MatrixTS
-from .mosaic import MMC, MaxEig, MosaicResult, MosaicTest, SparsePCAR2
+from .mosaic import MMC, MaxEig, MosaicTest, SparsePCAR2, TestResult
 from .plot import plot_acf, plot_corr, plot_lead_lag, plot_qq, plot_variance_ratio
-from .regression import (CrossSectionalFit, CrossSectionalRegression, TimeSeriesFit,
+from .regression import (CrossSection, CrossSectionalFit, CrossSectionalRegression, TimeSeriesFit,
                          TimeSeriesRegression)
 from .series import Change, Increment, Position, SimpleReturn, Vol, horizon_sum
 from .simulate import (regime_path, simulate_arma, simulate_bekk, simulate_changes, simulate_garch,
@@ -56,8 +58,8 @@ __all__ = [
     "Vol", "MatrixTS", "Cov", "Corr", "Exposure", "FactorCov",
     "EWMA", "Estimator", "RiskEstimator", "VolEstimator", "CovEstimator", "CorrEstimator",
     "FactorCovEstimator",
-    "MosaicTest", "MosaicResult", "MMC", "MaxEig", "SparsePCAR2",
-    "TimeSeriesRegression", "TimeSeriesFit", "CrossSectionalRegression", "CrossSectionalFit",
+    "MosaicTest", "WildBootstrapTest", "TestResult", "MMC", "MaxEig", "SparsePCAR2",
+    "TimeSeriesRegression", "TimeSeriesFit", "CrossSectionalRegression", "CrossSectionalFit", "CrossSection",
     "standardize", "bias", "qlike", "qlike_loss",
     "apply_vra", "apply_eigen_adjust",
     "acf", "acf_null_var", "variance_ratio", "variance_ratio_null_var", "cross_corr", "cross_corr_null_var", "qq",

@@ -15,9 +15,10 @@ from joblib import Parallel, delayed, effective_n_jobs
 from scipy.linalg import eigh
 from sklearn.decomposition import SparsePCA
 
+from .core import TS
 from .estimators import Estimator
 from .matrix import Exposure
-from .regression import CrossSectionalRegression, _align, _check_increment, _ols
+from .regression import CrossSectionalRegression, _ols
 from .series import Increment
 
 
@@ -76,18 +77,24 @@ class SparsePCAR2:
 # ============================================================
 
 @dataclass(frozen=True)
-class MosaicResult:
+class TestResult:
+    """残差の検定の結果"""
+    __test__ = False                                           # pytest にテストではないと伝える
     statistic: float                                           # 実データの S(ε̂)
-    null: np.ndarray                                           # 並べ替えた S(ε̃⁽ʳ⁾)（n_perm 個）
-    pvalue: float                                              # (1 + #{S(ε̃) ≥ S(ε̂)}) / (n_perm + 1)
-    resid: Increment                                           # タイルごとの残差 ε̂。使わなかったマスは NaN
+    null: np.ndarray                                           # H0 の下での S（並べ替えやブートストラップの回数だけ）
+    pvalue: float                                              # (1 + #{null ≥ statistic}) / (回数 + 1)
+    resid: Increment                                           # 統計量を計算した残差 ε̂。使わなかったマスは NaN
+
+
+def _pvalue(statistic: float, null: np.ndarray) -> float:
+    return float((1 + (null >= statistic).sum()) / (len(null) + 1))
 
 
 @dataclass(frozen=True, repr=False)
 class MosaicTest(Estimator):
     """block 日ごとに、系列をランダムに D = max(2, ⌈N / (group_size × K)⌉) グループに分け（K は説明変数の数）、
     タイル（block × グループ）ごとに、その系列だけで回帰して残差を作る。
-    exposure は、block の初めに分かっているものを block の中で使う（日ごとに変わると、並べ替えが正確でなくなる）。
+    exposure と weights は、block の初めに分かっているものを block の中で使う（日ごとに変わると、並べ替えが正確でなくなる）。
     block の途中で欠ける系列は、その block では使わない"""
     statistic: object = MMC()
     block: int = 10
@@ -101,26 +108,20 @@ class MosaicTest(Estimator):
         if self.block < 2 or self.n_perm < 1 or self.group_size < 1:
             raise ValueError("block は 2 以上、n_perm と group_size は 1 以上です")
 
-    def fit(self, y: Increment, exposure: Exposure) -> MosaicResult:
-        _check_increment(y)
-        if not isinstance(exposure, Exposure):
-            raise TypeError(f"exposure は Exposure です（{type(exposure).__name__} が渡されました）")
-        X, Y = _align(exposure, y)
-        names = [a for a in y.names if a in exposure.names]
-        X, _ = self.regression.design(X, exposure, names)     # X_tak
-        R = Y[names].to_numpy(float)
+    def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> TestResult:
+        index, names, _, R, X, W = self.regression.inputs(y, exposure, weights)
         group_seed, *perm_seeds = np.random.SeedSequence(self.seed).spawn(1 + self.n_perm)
-        E, groups = self._residuals(R, X, np.random.default_rng(group_seed))
+        E, groups = self._residuals(R, X, W, np.random.default_rng(group_seed))
         if not np.isfinite(E).any():
             raise ValueError("残差を計算できるタイルがありません（系列が足りないか、exposure が共線です）")
         statistic = float(self.statistic(E))
         chunks = np.array_split(np.arange(self.n_perm), min(self.n_perm, 4 * effective_n_jobs(self.n_jobs)))
         null = np.concatenate(Parallel(n_jobs=self.n_jobs)(
             delayed(_null)(E, groups, self.block, [perm_seeds[i] for i in c], self.statistic) for c in chunks))
-        return MosaicResult(statistic=statistic, null=null, pvalue=(1 + (null >= statistic).sum()) / (self.n_perm + 1),
-                            resid=y._new(pd.DataFrame(E, index=Y.index, columns=names)))
+        return TestResult(statistic=statistic, null=null, pvalue=_pvalue(statistic, null),
+                          resid=y._new(pd.DataFrame(E, index=index, columns=names)))
 
-    def _residuals(self, R: np.ndarray, X: np.ndarray, rng) -> tuple[np.ndarray, np.ndarray]:
+    def _residuals(self, R: np.ndarray, X: np.ndarray, W, rng) -> tuple[np.ndarray, np.ndarray]:
         """タイルごとの残差 E と、block ごとの系列のグループ番号"""
         E = np.full(R.shape, np.nan)
         starts = range(0, len(R), self.block)
@@ -128,11 +129,13 @@ class MosaicTest(Estimator):
         for b, s in enumerate(starts):
             rows, Xb = slice(s, s + self.block), X[s]          # block の初めの exposure
             ok = np.isfinite(R[rows]).all(axis=0) & np.isfinite(Xb).all(axis=1)
+            if W is not None:
+                ok &= np.isfinite(W[s])
             idx = rng.permutation(np.flatnonzero(ok))
             D = max(2, -(-len(idx) // (self.group_size * Xb.shape[1])))
             for g, members in enumerate(np.array_split(idx, D)):
                 groups[b, members] = g
-                A = _ols(Xb[members])
+                A = _ols(Xb[members], None if W is None else W[s, members])
                 if A is not None:
                     r = R[rows][:, members]
                     E[rows, members] = r - r @ (Xb[members] @ A).T          # (I − X A) r

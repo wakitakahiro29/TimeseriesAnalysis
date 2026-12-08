@@ -137,3 +137,20 @@ def test_eigen_adjust_lifts_smallest_eigenvalue(ret):
     adj = apply_eigen_adjust(base, ret, e, dates=[d], n_sim=100)
     lam0, lam1 = np.linalg.eigvalsh(base._matrix(d)), np.linalg.eigvalsh(adj._matrix(d))
     assert lam1[0] / lam0[0] > 1 > lam1[-1] / lam0[-1]
+
+
+def test_fast_refit_matches_fit_with_demean():
+    R = np.random.default_rng(1).standard_normal((3, 600, 4)) * 0.01 + 0.003
+    for e in [CovEstimator(vol=EWMA(84, nw_lags=2, demean=True), corr=EWMA(252, demean=True)),
+              CorrEstimator(corr=EWMA(252, nw_lags=2, demean=True))]:
+        assert np.allclose(refit_last(e, R), refit_last.dispatch(object)(e, R))
+
+
+def test_ewma_demean_removes_drift():
+    """平均が 0 でない data でも、demean=True なら分散を取り戻す（False だと平均の 2 乗だけ大きい）"""
+    x = Change(pd.DataFrame(np.random.default_rng(2).standard_normal((20000, 1)) + 1.0,
+                            index=pd.bdate_range("2000-01-03", periods=20000)))
+    assert abs(EWMA(5000, demean=True).var(x).iloc[-1, 0] - 1) < 0.1
+    assert abs(EWMA(5000).var(x).iloc[-1, 0] - 2) < 0.15
+    c = EWMA(5000, demean=True).cov(x)
+    assert abs(c.data.iloc[-1, 0] - 1.0) < 0.1

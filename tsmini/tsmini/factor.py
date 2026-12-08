@@ -19,13 +19,14 @@ from .timeline import asof
 class FactorCovEstimator(RiskEstimator):
     """F_ij = X_ik G_kl X_jl + δ_ij s_i²。fit(x, exposure=...) で使う
     G_kl：回帰で取り出したファクターリターンの共分散（factor で推定）、s_i：残差のボラティリティ（specific で推定）
+    回帰に重みを付けるときは fit(x, exposure=..., weights=...)
     固有値調整は、factor=CovEstimator().eigen_adjust() のように、ファクターの共分散に付ける"""
     factor: CovEstimator = CovEstimator()
     specific: VolEstimator = VolEstimator()
     regression: CrossSectionalRegression = CrossSectionalRegression()
 
-    def _initial(self, x: Increment, exposure: Exposure) -> FactorCov:
-        res = self.regression.fit(x, exposure)
+    def _initial(self, x: Increment, exposure: Exposure, weights=None) -> FactorCov:
+        res = self.regression.fit(x, exposure, weights)
         G, s = self.factor.fit(res.coef), self.specific.fit(res.resid)
         t = G.data.index.intersection(s.data.index)            # 両方が推定できた時点だけ
         known = exposure.data.iloc[asof(exposure.data.index, t, strict=False)]     # 時点 t で分かっている exposure

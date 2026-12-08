@@ -1,4 +1,4 @@
-"""推定の部品：EWMA（zero mean）+ Newey–West。"""
+"""推定の部品：EWMA + Newey–West。平均は 0 とみなすか、EWMA の平均を引く。"""
 
 from __future__ import annotations
 
@@ -15,9 +15,11 @@ from .series import Increment, Vol
 class EWMA:
     """Γ^(Δ)_{ij,t} = Σ_{s≤t} w_{t−s} f_{i,s} f_{j,s−Δ},  w_k ∝ 2^(−k/halflife)
     F_ij = Γ^(0)_ij + Σ_{Δ=1}^{D} (1 − Δ/(D+1)) (Γ^(Δ)_ij + Γ^(Δ)_ji)   （D = nw_lags）
+    demean = True なら、Γ^(Δ)_ij から m_i m_j を引く（m は同じ重みの平均 Σ_{s≤t} w_{t−s} f_s）。
     行 t は時点 t までの data だけを使う。推定できない最初の行（warm-up）は返さない。"""
     halflife: float
     nw_lags: int = 0
+    demean: bool = False
 
     def _mean(self, X: pd.DataFrame) -> pd.DataFrame:
         return X.ewm(halflife=self.halflife, min_periods=int(self.halflife)).mean()
@@ -28,9 +30,10 @@ class EWMA:
     def var(self, x: Increment) -> pd.DataFrame:
         """t × a : 対角だけ計算する（N 列で済む）"""
         f = x.data
-        var = self._mean(f * f)
+        mm = self._mean(f) ** 2 if self.demean else 0
+        var = self._mean(f * f) - mm
         for d in range(1, self.nw_lags + 1):
-            var = var + self._nw(d) * 2 * self._mean(f * f.shift(d))
+            var = var + self._nw(d) * 2 * (self._mean(f * f.shift(d)) - mm)
         return var.dropna(how="all")                           # warm-up の行は返さない
 
     def vol(self, x: Increment) -> Vol:
@@ -41,9 +44,15 @@ class EWMA:
         f = x.data
         cols = pd.MultiIndex.from_product([x.names, x.names], names=["i", "j"])
 
+        if self.demean:
+            m = self._mean(f)
+            mm = m[cols.get_level_values(0)].to_numpy() * m[cols.get_level_values(1)].to_numpy()   # m_i m_j
+        else:
+            mm = 0
+
         def gamma(g: pd.DataFrame) -> pd.DataFrame:            # Γ^(Δ)_ij
             X = f[cols.get_level_values(0)].to_numpy() * g[cols.get_level_values(1)].to_numpy()
-            return self._mean(pd.DataFrame(X, index=f.index, columns=cols))
+            return self._mean(pd.DataFrame(X, index=f.index, columns=cols)) - mm
 
         F = gamma(f)
         for d in range(1, self.nw_lags + 1):
@@ -63,10 +72,14 @@ class EWMA:
         if T < int(self.halflife):
             return np.full((S, N, N), np.nan)
         w = self._weights(T)
-        F = np.swapaxes(R * w[:, None], 1, 2) @ R / w.sum()    # Σ_t w_t R_ti R_tj（einsum より行列積のほうがずっと速い）
+        mm = 0
+        if self.demean:
+            m = (R * w[:, None]).sum(axis=1) / w.sum()         # 各 path の m_i
+            mm = m[:, :, None] * m[:, None, :]
+        F = np.swapaxes(R * w[:, None], 1, 2) @ R / w.sum() - mm   # Σ_t w_t R_ti R_tj（einsum より行列積のほうがずっと速い）
         for d in range(1, self.nw_lags + 1):
             wd = w[d:]
-            G = np.swapaxes(R[:, d:] * wd[:, None], 1, 2) @ R[:, :-d] / wd.sum()   # Γ^(Δ)_ij
+            G = np.swapaxes(R[:, d:] * wd[:, None], 1, 2) @ R[:, :-d] / wd.sum() - mm   # Γ^(Δ)_ij
             F = F + self._nw(d) * (G + np.swapaxes(G, 1, 2))
         return F
 
