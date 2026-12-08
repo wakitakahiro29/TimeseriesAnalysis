@@ -1,0 +1,154 @@
+"""モザイク検定：ファクターモデルの残差に、系列にまたがる共通の動きが残っていないかを調べる。
+
+r_{at} = Σ_k X_{ak} f_{kt} + ε_{at} について
+  H0：ε_{at} は系列の間で独立。block（短い期間）の中では、各系列の ε の分布は変わらない
+  H1：系列にまたがる共通の動き（足りないファクター）が ε に残っている
+block × 系列のグループ（タイル）ごとに回帰し、タイルの中で日を並べ替えて null 分布を作る。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+from joblib import Parallel, delayed, effective_n_jobs
+from scipy.linalg import eigh
+from sklearn.decomposition import SparsePCA
+
+from .estimators import Estimator
+from .matrix import Exposure
+from .regression import CrossSectionalRegression, _align, _check_increment, _ols
+from .series import Increment
+
+
+# ============================================================
+# 統計量：残差の行列 E（日 × 系列。NaN はその日に使わない系列）→ 数。大きいほど H1 らしい
+# 正規化は、受け取った行列から毎回計算する（実データの値を使い回すと、null 分布がずれる）
+# ============================================================
+
+def _scaled(E: np.ndarray) -> np.ndarray:
+    """系列ごとに標準偏差で割り、NaN を 0 にする。ばらつきの無い系列は落とす"""
+    E = E[:, np.isfinite(E).sum(axis=0) > 1]
+    s = np.nanstd(E, axis=0)
+    return np.nan_to_num(E[:, s > 0] / s[s > 0])
+
+
+@dataclass(frozen=True)
+class MMC:
+    """各系列の、ほかの系列との最大の絶対相関の平均（mean maximum correlation）"""
+
+    def __call__(self, E: np.ndarray) -> float:
+        Z = _scaled(E)
+        U = Z / np.linalg.norm(Z, axis=0)
+        C = np.abs(U.T @ U)
+        np.fill_diagonal(C, 0)
+        return float(C.max(axis=0).mean())
+
+
+@dataclass(frozen=True)
+class MaxEig:
+    """ε / (σ̂_a ŝ_t) の第 1 主成分が説明する割合 λ_max / Σλ（σ̂_a：系列の大きさ、ŝ_t：その日の大きさ）"""
+
+    def __call__(self, E: np.ndarray) -> float:
+        Z = _scaled(E)
+        s = np.sqrt((Z**2).mean(axis=1))
+        Z = Z[s > 0] / s[s > 0, None]
+        G = Z @ Z.T if Z.shape[0] < Z.shape[1] else Z.T @ Z    # 小さいほうの行列で計算する（固有値は同じ）
+        n = len(G)
+        return float(eigh(G, eigvals_only=True, subset_by_index=[n - 1, n - 1])[0] / np.trace(G))
+
+
+@dataclass(frozen=True)
+class SparsePCAR2:
+    """標準化した ε を、sparse PCA の n_components 個の成分で説明できる割合 R²"""
+    n_components: int = 1
+    alpha: float = 1.0
+
+    def __call__(self, E: np.ndarray) -> float:
+        Z = _scaled(E)
+        pca = SparsePCA(self.n_components, alpha=self.alpha, random_state=0)
+        resid = Z - pca.inverse_transform(pca.fit_transform(Z))
+        return float(1 - (resid**2).sum() / ((Z - Z.mean(axis=0)) ** 2).sum())
+
+
+# ============================================================
+# 検定
+# ============================================================
+
+@dataclass(frozen=True)
+class MosaicResult:
+    statistic: float                                           # 実データの S(ε̂)
+    null: np.ndarray                                           # 並べ替えた S(ε̃⁽ʳ⁾)（n_perm 個）
+    pvalue: float                                              # (1 + #{S(ε̃) ≥ S(ε̂)}) / (n_perm + 1)
+    resid: Increment                                           # タイルごとの残差 ε̂。使わなかったマスは NaN
+
+
+@dataclass(frozen=True, repr=False)
+class MosaicTest(Estimator):
+    """block 日ごとに、系列をランダムに D = max(2, ⌈N / (group_size × K)⌉) グループに分け（K は説明変数の数）、
+    タイル（block × グループ）ごとに、その系列だけで回帰して残差を作る。
+    exposure は、block の初めに分かっているものを block の中で使う（日ごとに変わると、並べ替えが正確でなくなる）。
+    block の途中で欠ける系列は、その block では使わない"""
+    statistic: object = MMC()
+    block: int = 10
+    group_size: int = 5
+    n_perm: int = 999
+    seed: int = 0
+    n_jobs: int = 1
+    regression: CrossSectionalRegression = CrossSectionalRegression()
+
+    def __post_init__(self):
+        if self.block < 2 or self.n_perm < 1 or self.group_size < 1:
+            raise ValueError("block は 2 以上、n_perm と group_size は 1 以上です")
+
+    def fit(self, y: Increment, exposure: Exposure) -> MosaicResult:
+        _check_increment(y)
+        if not isinstance(exposure, Exposure):
+            raise TypeError(f"exposure は Exposure です（{type(exposure).__name__} が渡されました）")
+        X, Y = _align(exposure, y)
+        names = [a for a in y.names if a in exposure.names]
+        X, _ = self.regression.design(X, exposure, names)     # X_tak
+        R = Y[names].to_numpy(float)
+        group_seed, *perm_seeds = np.random.SeedSequence(self.seed).spawn(1 + self.n_perm)
+        E, groups = self._residuals(R, X, np.random.default_rng(group_seed))
+        if not np.isfinite(E).any():
+            raise ValueError("残差を計算できるタイルがありません（系列が足りないか、exposure が共線です）")
+        statistic = float(self.statistic(E))
+        chunks = np.array_split(np.arange(self.n_perm), min(self.n_perm, 4 * effective_n_jobs(self.n_jobs)))
+        null = np.concatenate(Parallel(n_jobs=self.n_jobs)(
+            delayed(_null)(E, groups, self.block, [perm_seeds[i] for i in c], self.statistic) for c in chunks))
+        return MosaicResult(statistic=statistic, null=null, pvalue=(1 + (null >= statistic).sum()) / (self.n_perm + 1),
+                            resid=y._new(pd.DataFrame(E, index=Y.index, columns=names)))
+
+    def _residuals(self, R: np.ndarray, X: np.ndarray, rng) -> tuple[np.ndarray, np.ndarray]:
+        """タイルごとの残差 E と、block ごとの系列のグループ番号"""
+        E = np.full(R.shape, np.nan)
+        starts = range(0, len(R), self.block)
+        groups = np.zeros((len(starts), R.shape[1]), int)
+        for b, s in enumerate(starts):
+            rows, Xb = slice(s, s + self.block), X[s]          # block の初めの exposure
+            ok = np.isfinite(R[rows]).all(axis=0) & np.isfinite(Xb).all(axis=1)
+            idx = rng.permutation(np.flatnonzero(ok))
+            D = max(2, -(-len(idx) // (self.group_size * Xb.shape[1])))
+            for g, members in enumerate(np.array_split(idx, D)):
+                groups[b, members] = g
+                A = _ols(Xb[members])
+                if A is not None:
+                    r = R[rows][:, members]
+                    E[rows, members] = r - r @ (Xb[members] @ A).T          # (I − X A) r
+        return E, groups
+
+
+def _null(E: np.ndarray, groups: np.ndarray, block: int, seeds: list, statistic) -> np.ndarray:
+    """タイルの中で日（その日のタイル内の全系列）をまとめて並べ替え、統計量を計算する"""
+    T, N = E.shape
+    out = []
+    for seed in seeds:
+        rng = np.random.default_rng(seed)
+        src = np.empty((T, N), int)                            # 各マスが、どの日の値を持ってくるか
+        for b, s in enumerate(range(0, T, block)):
+            L = min(block, T - s)
+            perm = np.argsort(rng.random((groups[b].max() + 1, L)), axis=1)  # グループごとの日の並べ替え
+            src[s:s + L] = s + perm[groups[b]].T
+        out.append(statistic(E[src, np.arange(N)]))
+    return np.array(out, float)

@@ -3,7 +3,7 @@ name = "tsmini"
 version = "0.1.0"
 description = "金融時系列のボラティリティ・共分散を、型と時点の規則で安全に扱う最小の library"
 requires-python = ">=3.10"
-dependencies = ["numpy", "pandas"]
+dependencies = ["numpy", "pandas", "scipy", "scikit-learn"]
 
 [project.optional-dependencies]
 plot = ["matplotlib"]

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from statistics import NormalDist
-
 import numpy as np
 import pandas as pd
+from scipy.cluster.hierarchy import average, leaves_list, optimal_leaf_ordering
+from scipy.spatial.distance import squareform
+from scipy.stats import norm
 
 from .core import TS
 from .series import Increment
@@ -81,22 +82,16 @@ def cross_corr_null_var(x: TS, lag: int = 0) -> pd.DataFrame:
 
 def similar_order(C: pd.DataFrame) -> list:
     """相関行列 C の系列を、似たものが隣になるように並べた名前。
-    平均の相関がいちばん高いグループどうしを、1 つになるまでまとめる"""
-    S = np.nan_to_num(C.to_numpy(dtype=float, copy=True))
-    np.fill_diagonal(S, -np.inf)
-    groups = [[name] for name in C.columns]
-    while len(groups) > 1:
-        i, j = sorted(np.unravel_index(S.argmax(), S.shape))
-        n_i, n_j = len(groups[i]), len(groups[j])
-        S[i] = S[:, i] = (n_i * S[i] + n_j * S[j]) / (n_i + n_j)
-        S[i, i] = -np.inf
-        groups[i] += groups.pop(j)
-        S = np.delete(np.delete(S, j, axis=0), j, axis=1)
-    return groups[0]
+    距離 1 − C_ij で階層クラスタリング（平均法）し、隣どうしが近くなるように葉を並べる"""
+    if len(C) < 3:
+        return list(C.columns)
+    d = 1 - np.nan_to_num(C.to_numpy(dtype=float))
+    d = squareform(np.clip((d + d.T) / 2, 0, None), checks=False)                 # 対角は使われない
+    return list(C.columns[leaves_list(optimal_leaf_ordering(average(d), d))])
 
 
 def qq(x: TS) -> pd.DataFrame:
     """標準正規の分位点 × a : 小さい順に並べた x。x が標準正規なら、値は index と同じになる"""
     n = len(x.data)
-    q = [NormalDist().inv_cdf((i + 0.5) / n) for i in range(n)]
+    q = norm.ppf((np.arange(n) + 0.5) / n)
     return pd.DataFrame(np.sort(x.data.to_numpy(), axis=0), index=pd.Index(q, name="normal"), columns=x.data.columns)
