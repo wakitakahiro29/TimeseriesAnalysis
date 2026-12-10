@@ -21,6 +21,7 @@ from .estimators import Estimator
 from .matrix import Exposure
 from .regression import CrossSectionalRegression, _ols
 from .series import Increment
+from .timeline import asof
 
 
 # ============================================================
@@ -103,56 +104,107 @@ class SparsePCAR2:
         return float(1 - (resid**2).sum() / ((Z - Z.mean(axis=0)) ** 2).sum())
 
 
+def _day_scaled(E: np.ndarray) -> np.ndarray:
+    """ε / ŝ_t（ŝ_t は _normalized と同じ、その日の大きさ。系列ごとの大きさは残す）。使えないマスは 0"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)       # 全部 NaN の系列
+        return np.nan_to_num(_normalized(E) * np.nanstd(E, axis=0))
+
+
 @dataclass(frozen=True, repr=False, eq=False)
 class VarianceRatio:
-    """決めた方向 v（系列の名前を index にした Series）の、残差のリスクの倍率 b²。
-    z_{at} = ε_{at} / (σ̂_a ŝ_t) として b² = Σ_t (Σ_a v_a z_{at})² / Σ_t Σ_a v_a² z_{at}²。
-    w_a ∝ v_a / σ̂_a の portfolio の残差の分散が、系列が独立なとき（個別リスクの和）の何倍か。独立なら 1 のまわり。
-    v は、検定する期間とは別の期間で決める（同じ期間の残差から選んだ方向は、ノイズだけでも b² が大きく出る）。
-    v に無い系列の重みは 0。行列（日 × 系列）を渡すときは、列の並びが v と同じ。
+    """決めた portfolio w の、残差のリスクの倍率 b² = Σ_t (Σ_a w_a ε_{at} / ŝ_t)² / Σ_t Σ_a w_a² (ε_{at} / ŝ_t)²
+    （ŝ_t：その日の大きさ。全系列に共通のボラティリティの変動を取り除く）。
+    portfolio の残差の分散が、系列が独立なとき（個別リスクの和）の何倍か。独立なら 1 のまわり。
+    weights：系列の名前を index にした Series（portfolio 1 本）か DataFrame（列ごとに 1 本）。
+    統計量は、portfolio ごとの b² の最大（モザイク検定では、並べ替えでも最大を取るので、本数の分の補正も正確）。
+    portfolio ごとの値は ratios。
+    w は検定する期間とは別の期間で決める（同じ期間の残差で選んだ portfolio は、ノイズだけでも b² が大きく出る）。
+    w に無い系列の重みは 0。行列（日 × 系列）を渡すときは、列の並びが w と同じ。
     DataFrame や Increment を渡すと系列の名前で合わせ、MosaicTest では align で合わせる"""
-    direction: pd.Series
+    weights: pd.Series | pd.DataFrame
 
     def __post_init__(self):
-        if not isinstance(self.direction, pd.Series) or not self.direction.index.is_unique:
-            raise ValueError("direction は、系列の名前を index にした（重複の無い）pd.Series です")
+        w = self.weights
+        if not isinstance(w, (pd.Series, pd.DataFrame)) or not w.index.is_unique:
+            raise ValueError("weights は、系列の名前を index にした（重複の無い）pd.Series か pd.DataFrame です")
+        if not np.isfinite(w.to_numpy(float)).all():
+            raise ValueError("weights に NaN があります（持たない系列は 0 にします）")
 
     def __repr__(self) -> str:
-        return f"VarianceRatio(direction=<{len(self.direction)} 系列>)"
+        w = self.weights
+        k = "" if isinstance(w, pd.Series) else f"、{w.shape[1]} 本"
+        return f"VarianceRatio(weights=<{len(w)} 系列{k}>)"
 
     def align(self, names) -> VarianceRatio:
-        """系列の並びを names に合わせる（v に無い系列は 0）"""
-        v = self.direction.reindex(names).fillna(0.0)
-        if not (v != 0).any():
-            raise ValueError("direction の系列が、残差の系列に 1 つもありません")
-        return VarianceRatio(v)
+        """系列の並びを names に合わせる（w に無い系列は 0）"""
+        w = self.weights.reindex(names).fillna(0.0)
+        if not (w.to_numpy(float).reshape(len(w), -1) != 0).any(axis=0).all():
+            raise ValueError("weights の系列が、残差の系列に 1 つもない portfolio があります")
+        return VarianceRatio(w)
 
-    def __call__(self, E) -> float:
+    def ratios(self, E) -> np.ndarray | pd.Series:
+        """portfolio ごとの b²（DataFrame や Increment を渡すと、portfolio の名前を index にした Series）"""
         if isinstance(E, TS):
             E = E.data
         if isinstance(E, pd.DataFrame):
-            return self.align(E.columns)(E.to_numpy(float))
-        v = self.direction.to_numpy(float)
-        if len(v) != E.shape[1]:
-            raise ValueError(f"direction の長さ {len(v)} が、系列の数 {E.shape[1]} と違います")
-        Z = np.nan_to_num(_normalized(E))
-        return float(((Z @ v) ** 2).sum() / ((Z**2) @ v**2).sum())
+            w = self.weights
+            keys = w.columns if isinstance(w, pd.DataFrame) else [w.name]
+            return pd.Series(self.align(E.columns).ratios(E.to_numpy(float)), index=keys)
+        W = self.weights.to_numpy(float).reshape(len(self.weights), -1)
+        if len(W) != E.shape[1]:
+            raise ValueError(f"weights の系列の数 {len(W)} が、残差の系列の数 {E.shape[1]} と違います")
+        Y = _day_scaled(E)
+        return ((Y @ W) ** 2).sum(axis=0) / ((Y**2) @ W**2).sum(axis=0)
+
+    def __call__(self, E) -> float:
+        return float(np.max(self.ratios(E)))
 
 
-def principal_directions(resid: Increment, n: int = 1) -> pd.DataFrame:
-    """残差 ε_{at} / (σ̂_a ŝ_t) の上位 n 本の主成分の方向 v（系列 × n。列は 1, …, n。各列 Σ_a v_a² = 1。
-    使わなかったマスは 0 として計算する）。符号は、絶対値の最大の要素が正になるようにそろえる。
-    別の期間の残差で VarianceRatio に渡して、その方向のリスクの倍率を測る。
-    方向にかかわる実質の系列の数は 1 / Σ_a v_a⁴。
-    方向を探す残差は、重みなしの回帰で作る（重み付きの回帰の残差には、exposure の方向に見かけの相関がある）"""
-    if n < 1:
-        raise ValueError(f"n は 1 以上です（{n}）")
+def principal_portfolios(resid: Increment, exposure: Exposure, n: int = 1, intercept: bool = True,
+                         n_names: int | None = None) -> pd.DataFrame:
+    """resid の期間で、残差のリスクの倍率 b²（VarianceRatio）が大きい、ファクター中立な portfolio を上位 n 本。
+    中立：resid の最後の日に分かっている exposure X について X′w = 0。intercept なら Σ_a w_a = 0 も
+    （exposure に定数の列がもうあれば、False でよい。入れても結果は同じ）。
+    b² が最大の中立な portfolio は、z = ε / (σ̂_a ŝ_t) の、X′(v / σ̂) = 0 の中での第 1 主成分 v から w = v / σ̂。
+    2 本目からは、それまでの v と直交する中で最大のもの。
+    n_names：portfolio ごとに |w_a σ̂_a| の大きい n_names 系列だけを残し、その系列の中で中立にし直す（読みやすくする）。
+    結果：系列 × n（列は 1, …, n）。各列 Σ_a |w_a| = 1 で、絶対値の最大の重みが正。実質の系列の数は 1 / Σ_a w_a²。
+    exposure の無い系列と、resid で σ̂ を計算できない系列の重みは 0。
+    resid は重みなしの回帰で作る（重み付きの回帰の残差には、exposure の方向に見かけの相関がある）"""
+    if not isinstance(exposure, Exposure):
+        raise TypeError(f"exposure は Exposure です（{type(exposure).__name__} が渡されました）")
+    if n < 1 or (n_names is not None and n_names < 2):
+        raise ValueError(f"n は 1 以上、n_names は 2 以上です（n={n}、n_names={n_names}）")
     E = resid.data
-    Z = np.nan_to_num(_normalized(E.to_numpy(float)))
-    _, _, Vt = np.linalg.svd(Z, full_matrices=False)
+    i = asof(exposure.data.index, E.index[-1:], strict=False)[0]
+    if i < 0:
+        raise ValueError(f"resid の最後の日（{E.index[-1]:%Y-%m-%d}）までに分かっている exposure がありません")
+    X = exposure.data.iloc[i].unstack().reindex(index=E.columns, columns=exposure.factors).to_numpy(float)
+    if intercept:
+        X = np.column_stack([np.ones(len(X)), X])
+    R = E.to_numpy(float)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)       # 全部 NaN の系列
+        Z, sigma = _normalized(R), np.nanstd(R, axis=0)
+    ok = np.isfinite(Z).any(axis=0) & np.isfinite(X).all(axis=1)
+    Z, C, s = np.nan_to_num(Z[:, ok]), X[ok] / sigma[ok, None], sigma[ok]   # X′w = 0 ⇔ C′v = 0
+    _, _, Vt = np.linalg.svd(Z - (Z @ C) @ np.linalg.pinv(C), full_matrices=False)
     V = Vt[:n].T
-    V = V * np.sign(V[np.abs(V).argmax(axis=0), np.arange(V.shape[1])])
-    return pd.DataFrame(V, index=E.columns, columns=range(1, V.shape[1] + 1))
+    if n_names is not None:
+        for j in range(V.shape[1]):
+            keep = np.argsort(-np.abs(V[:, j]))[:n_names]
+            v = np.zeros(len(V))
+            v[keep] = V[keep, j] - C[keep] @ (np.linalg.pinv(C[keep]) @ V[keep, j])
+            if np.linalg.norm(v) < 1e-8 * np.linalg.norm(V[keep, j]):
+                raise ValueError(f"{n_names} 系列では、中立な portfolio を作れません（n_names を増やします）")
+            V[:, j] = v
+    W = V / s[:, None]
+    W = W / np.abs(W).sum(axis=0)
+    W = W * np.sign(W[np.abs(W).argmax(axis=0), np.arange(W.shape[1])])
+    out = np.zeros((len(E.columns), W.shape[1]))
+    out[ok] = W
+    return pd.DataFrame(out, index=E.columns, columns=range(1, W.shape[1] + 1))
 
 
 # ============================================================
@@ -246,17 +298,19 @@ class MosaicTest(Estimator):
 
 
 def _tile_scaled(E: np.ndarray, groups: np.ndarray, block: int) -> np.ndarray:
-    """ε / (σ̂_a ŝ_{g,t})。ŝ_{g,t} はタイル（block × グループ g）の中の、日 t の 2 乗平均の平方根。
+    """ε / ŝ_{g,t}。ŝ_{g,t} はタイル（block × グループ g）の中の、日 t の ε / σ̂_a の 2 乗平均の平方根。
+    系列ごとの大きさ σ̂_a は残す（統計量が自分で正規化する。VarianceRatio は大きさのまま使う）。
     σ̂_a は並べ替えても変わらず、タイルの行はまとまって動くので、並べ替えとこの正規化は入れ替えられる"""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)       # 全部 NaN の系列や日
         Z = E / np.nanstd(E, axis=0)
+        out = E.copy()
         for b, s in enumerate(range(0, len(E), block)):
             for g in np.unique(groups[b]):
                 cols = groups[b] == g
                 d = np.sqrt(np.nanmean(Z[s:s + block, cols] ** 2, axis=1))
-                Z[s:s + block, cols] /= np.where(d > 0, d, np.nan)[:, None]
-    return Z
+                out[s:s + block, cols] /= np.where(d > 0, d, np.nan)[:, None]
+    return out
 
 
 def _null(E: np.ndarray, groups: np.ndarray, block: int, seeds: list, statistic) -> np.ndarray:

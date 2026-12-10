@@ -18,7 +18,7 @@
 - [estimators](#estimators)：`CorrEstimator`、`CovEstimator`、`Estimator`、`RiskEstimator`、`VolEstimator`
 - [regression](#regression)：`CrossSection`、`CrossSectionalFit`、`CrossSectionalRegression`、`TimeSeriesFit`、`TimeSeriesRegression`、`split_market`
 - [factor](#factor)：`FactorCovEstimator`
-- [mosaic](#mosaic)：`MMC`、`QMC`、`MaxEig`、`MosaicTest`、`SparsePCAR2`、`TestResult`、`VarianceRatio`、`principal_directions`
+- [mosaic](#mosaic)：`MMC`、`QMC`、`MaxEig`、`MosaicTest`、`SparsePCAR2`、`TestResult`、`VarianceRatio`、`principal_portfolios`
 - [explore](#explore)：`acf`、`acf_null_var`、`cross_corr`、`cross_corr_null_var`、`qq`、`variance_ratio`、`variance_ratio_null_var`
 - [plot](#plot)：`plot_acf`、`plot_corr`、`plot_lead_lag`、`plot_qq`、`plot_variance_ratio`
 - [simulate](#simulate)：`regime_path`、`simulate_arma`、`simulate_bekk`、`simulate_changes`、`simulate_garch`、`simulate_returns`、`sv_path`
@@ -54,7 +54,7 @@ module
   regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}, split_market
   factor       RiskEstimator → FactorCovEstimator（ファクターリスクモデル）
   mosaic       MosaicTest（統計量 MMC, QMC, MaxEig, SparsePCAR2, VarianceRatio）、検定の結果 TestResult、
-               principal_directions
+               principal_portfolios
   explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
   plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag（matplotlib が必要）
   simulate     simulate_returns, simulate_changes, simulate_arma, simulate_garch, simulate_bekk,
@@ -922,38 +922,51 @@ alpha: float = 1.0
 `@dataclass(frozen=True, repr=False, eq=False)`
 
 ```text
-決めた方向 v（系列の名前を index にした Series）の、残差のリスクの倍率 b²。
-z_{at} = ε_{at} / (σ̂_a ŝ_t) として b² = Σ_t (Σ_a v_a z_{at})² / Σ_t Σ_a v_a² z_{at}²。
-w_a ∝ v_a / σ̂_a の portfolio の残差の分散が、系列が独立なとき（個別リスクの和）の何倍か。独立なら 1 のまわり。
-v は、検定する期間とは別の期間で決める（同じ期間の残差から選んだ方向は、ノイズだけでも b² が大きく出る）。
-v に無い系列の重みは 0。行列（日 × 系列）を渡すときは、列の並びが v と同じ。
+決めた portfolio w の、残差のリスクの倍率 b² = Σ_t (Σ_a w_a ε_{at} / ŝ_t)² / Σ_t Σ_a w_a² (ε_{at} / ŝ_t)²
+（ŝ_t：その日の大きさ。全系列に共通のボラティリティの変動を取り除く）。
+portfolio の残差の分散が、系列が独立なとき（個別リスクの和）の何倍か。独立なら 1 のまわり。
+weights：系列の名前を index にした Series（portfolio 1 本）か DataFrame（列ごとに 1 本）。
+統計量は、portfolio ごとの b² の最大（モザイク検定では、並べ替えでも最大を取るので、本数の分の補正も正確）。
+portfolio ごとの値は ratios。
+w は検定する期間とは別の期間で決める（同じ期間の残差で選んだ portfolio は、ノイズだけでも b² が大きく出る）。
+w に無い系列の重みは 0。行列（日 × 系列）を渡すときは、列の並びが w と同じ。
 DataFrame や Increment を渡すと系列の名前で合わせ、MosaicTest では align で合わせる
 ```
 
 フィールドと属性：
 
 ```python
-direction: pd.Series
+weights: pd.Series | pd.DataFrame
 ```
 
 #### `align(names) -> VarianceRatio`
 
 ```text
-系列の並びを names に合わせる（v に無い系列は 0）
+系列の並びを names に合わせる（w に無い系列は 0）
+```
+
+#### `ratios(E) -> np.ndarray | pd.Series`
+
+```text
+portfolio ごとの b²（DataFrame や Increment を渡すと、portfolio の名前を index にした Series）
 ```
 
 #### `__call__(E) -> float`
 
 （docstring なし）
 
-### `principal_directions(resid: Increment, n: int = 1) -> pd.DataFrame`
+### `principal_portfolios(resid: Increment, exposure: Exposure, n: int = 1, intercept: bool = True, n_names: int | None = None) -> pd.DataFrame`
 
 ```text
-残差 ε_{at} / (σ̂_a ŝ_t) の上位 n 本の主成分の方向 v（系列 × n。列は 1, …, n。各列 Σ_a v_a² = 1。
-使わなかったマスは 0 として計算する）。符号は、絶対値の最大の要素が正になるようにそろえる。
-別の期間の残差で VarianceRatio に渡して、その方向のリスクの倍率を測る。
-方向にかかわる実質の系列の数は 1 / Σ_a v_a⁴。
-方向を探す残差は、重みなしの回帰で作る（重み付きの回帰の残差には、exposure の方向に見かけの相関がある）
+resid の期間で、残差のリスクの倍率 b²（VarianceRatio）が大きい、ファクター中立な portfolio を上位 n 本。
+中立：resid の最後の日に分かっている exposure X について X′w = 0。intercept なら Σ_a w_a = 0 も
+（exposure に定数の列がもうあれば、False でよい。入れても結果は同じ）。
+b² が最大の中立な portfolio は、z = ε / (σ̂_a ŝ_t) の、X′(v / σ̂) = 0 の中での第 1 主成分 v から w = v / σ̂。
+2 本目からは、それまでの v と直交する中で最大のもの。
+n_names：portfolio ごとに |w_a σ̂_a| の大きい n_names 系列だけを残し、その系列の中で中立にし直す（読みやすくする）。
+結果：系列 × n（列は 1, …, n）。各列 Σ_a |w_a| = 1 で、絶対値の最大の重みが正。実質の系列の数は 1 / Σ_a w_a²。
+exposure の無い系列と、resid で σ̂ を計算できない系列の重みは 0。
+resid は重みなしの回帰で作る（重み付きの回帰の残差には、exposure の方向に見かけの相関がある）
 ```
 
 ### class `TestResult`

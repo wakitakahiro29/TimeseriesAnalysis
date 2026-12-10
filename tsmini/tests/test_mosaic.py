@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from tsmini import (MMC, QMC, CrossSectionalRegression, Dimensionless, Exposure, MaxEig, MosaicTest, SimpleReturn,
-                    SparsePCAR2, VarianceRatio, month_ends, principal_directions, sv_path)
+                    SparsePCAR2, VarianceRatio, month_ends, principal_portfolios, sv_path)
 
 
 def panel(T=200, N=40, missing=0.0, seed=0, common_vol=False, drift=0.0):
@@ -187,63 +187,100 @@ def test_mosaic_with_many_industries():
     assert np.allclose(both.resid.data, res.resid.data)
 
 
-def halves(missing=0.0, seed=0, N=40):
-    """前半の、全系列で回帰した残差から方向を決め、後半の return を返す"""
+def quarters(missing=0.0, seed=0, N=40):
+    """前の 3 期の、全系列で回帰した残差から中立な portfolio を作り、残りの 1 期の return を返す"""
     r, x = panel(T=400, N=N, missing=missing, seed=seed)
-    first = CrossSectionalRegression().fit(SimpleReturn(r.data.iloc[:200]), x).resid
-    return principal_directions(first)[1], SimpleReturn(r.data.iloc[200:]), x
+    first = CrossSectionalRegression().fit(SimpleReturn(r.data.iloc[:300]), x).resid
+    return principal_portfolios(first, x)[1], SimpleReturn(r.data.iloc[300:]), x
 
 
 def test_variance_ratio():
-    """独立なら b² は 1 のまわり。方向の 10 系列が相関 ρ で動くなら 1 + 9ρ（系列が多ければ、ŝ_t で割る影響は小さい）"""
+    """独立なら b² は 1 のまわり。w_a = 1 / σ_a の 10 系列が相関 ρ で動くなら 1 + 9ρ（系列が多ければ、ŝ_t で割る影響は小さい）"""
     rng = np.random.default_rng(0)
     names = [f"s{a}" for a in range(200)]
-    noise = pd.DataFrame(rng.standard_normal((2000, 200)) * np.linspace(1, 3, 200),
+    vol = np.linspace(1, 3, 200)
+    noise = pd.DataFrame(rng.standard_normal((2000, 200)) * vol,
                          index=pd.bdate_range("2000-01-03", periods=2000), columns=names)
-    v = pd.Series(1.0, index=names[:10])
-    assert VarianceRatio(v)(noise) == pytest.approx(1, abs=0.1)
+    w = pd.Series(1 / vol[:10], index=names[:10])
+    assert VarianceRatio(w)(noise) == pytest.approx(1, abs=0.1)
     common = noise.copy()
-    common.iloc[:, :10] += rng.standard_normal((2000, 1)) * np.linspace(1, 3, 200)[:10]   # 10 系列で相関 0.5
-    assert VarianceRatio(v)(common) == pytest.approx(1 + 9 * 0.5, rel=0.1)
-    assert VarianceRatio(v)(common) == pytest.approx(VarianceRatio(v)(common[names[::-1]]))   # 名前で合わせる
-    assert VarianceRatio(v)(SimpleReturn(common)) == pytest.approx(VarianceRatio(v)(common))
-    aligned = VarianceRatio(v).align(names)
-    assert list(aligned.direction.index) == names and aligned(common.to_numpy()) == pytest.approx(VarianceRatio(v)(common))
-    assert repr(MosaicTest(statistic=VarianceRatio(v))).startswith("MosaicTest(statistic=VarianceRatio(direction=<10 系列>)")
-    with pytest.raises(ValueError, match="1 つもありません"):
+    common.iloc[:, :10] += rng.standard_normal((2000, 1)) * vol[:10]           # 10 系列で相関 0.5
+    assert VarianceRatio(w)(common) == pytest.approx(1 + 9 * 0.5, rel=0.1)
+    assert VarianceRatio(w)(common) == pytest.approx(VarianceRatio(w)(common[names[::-1]]))   # 名前で合わせる
+    assert VarianceRatio(w)(SimpleReturn(common)) == pytest.approx(VarianceRatio(w)(common))
+    aligned = VarianceRatio(w).align(names)
+    assert list(aligned.weights.index) == names and aligned(common.to_numpy()) == pytest.approx(VarianceRatio(w)(common))
+    both = VarianceRatio(pd.DataFrame({"common": w, "other": pd.Series(1.0, index=names[100:110])}).fillna(0.0))
+    r = both.ratios(common)
+    assert list(r.index) == ["common", "other"] and r["other"] == pytest.approx(1, abs=0.1)
+    assert both(common) == r.max()                             # 統計量は b² の最大
+    assert repr(MosaicTest(statistic=both)).startswith("MosaicTest(statistic=VarianceRatio(weights=<20 系列、2 本>)")
+    with pytest.raises(ValueError, match="1 つもない"):
         VarianceRatio(pd.Series(1.0, index=["x"]))(common)
-    with pytest.raises(ValueError, match="長さ"):
-        VarianceRatio(v)(common.to_numpy())
+    with pytest.raises(ValueError, match="系列の数"):
+        VarianceRatio(w)(common.to_numpy())
+    with pytest.raises(ValueError, match="NaN"):
+        VarianceRatio(pd.Series([1.0, np.nan]))
     with pytest.raises(ValueError, match="pd.Series"):
         VarianceRatio(np.ones(3))
 
 
-def test_principal_directions():
-    """上位の方向は、足りないファクターの loading / σ に向く。各列の長さは 1、絶対値の最大の要素が正"""
+def test_principal_portfolios():
+    """resid の最後の日の exposure で中立（定数項も）。各列 Σ|w| = 1、絶対値の最大の重みが正。
+    上位の portfolio は、足りないファクターの loading / σ に向く"""
     rng = np.random.default_rng(0)
-    b = rng.standard_normal(30)
-    sig = np.exp(0.3 * rng.standard_normal(30))
-    E = pd.DataFrame((rng.standard_normal((500, 30)) + rng.standard_normal((500, 1)) * b) * sig,
-                     index=pd.bdate_range("2020-01-01", periods=500))
-    V = principal_directions(SimpleReturn(E), n=3)
-    assert V.shape == (30, 3) and list(V.columns) == [1, 2, 3]
-    assert np.allclose((V**2).sum(), 1) and (V.max() >= -V.min()).all()
-    assert abs(np.corrcoef(V[1], b)[0, 1]) > 0.95
-    with pytest.raises(ValueError, match="n は"):
-        principal_directions(SimpleReturn(E), n=0)
+    T, N = 400, 60
+    idx = pd.bdate_range("2020-01-01", periods=T + 20)
+    names = [f"s{a}" for a in range(N)]
+    X = rng.standard_normal((N, 2)) + np.cumsum(rng.standard_normal((T + 20, N, 2)), axis=0) * 0.05
+    x = Exposure.from_frames({k: pd.DataFrame(X[:, :, j], index=idx, columns=names) for j, k in enumerate("ab")})
+    b, sig = rng.standard_normal(N), np.exp(0.3 * rng.standard_normal(N))
+    E = pd.DataFrame((rng.standard_normal((T, N)) + rng.standard_normal((T, 1)) * b) * sig, index=idx[:T], columns=names)
+    E.iloc[:50, 0] = np.nan                                    # 途中から居る系列
+    W = principal_portfolios(SimpleReturn(E), x, n=3)
+    last = X[T - 1]                                            # resid の最後の日の exposure（その先の行は使わない）
+    assert W.shape == (N, 3) and list(W.columns) == [1, 2, 3]
+    assert np.allclose(last.T @ W, 0) and np.allclose(W.sum(), 0) and not np.allclose(X[0].T @ W, 0)
+    assert np.allclose(W.abs().sum(), 1) and (W.max() >= -W.min()).all()
+    assert abs(np.corrcoef(W[1] * sig, b)[0, 1]) > 0.8                # 中立にする分、exposure に沿う部分は消える
+    assert not np.allclose(principal_portfolios(SimpleReturn(E), x, intercept=False).sum(), 0)
+    few = principal_portfolios(SimpleReturn(E), x, n=2, n_names=10)
+    assert ((few != 0).sum() <= 10).all() and np.allclose(last.T @ few, 0) and np.allclose(few.sum(), 0)
+    top = (W[1] * E.std()).abs().nlargest(10).index          # |w_a σ̂_a| の大きい 10 系列だけを残す
+    assert set(few.index[few[1] != 0]) <= set(top)
+    with pytest.raises(ValueError, match="中立な portfolio を作れません"):
+        principal_portfolios(SimpleReturn(E), x, n_names=3)    # 3 系列で、3 つの制約
+    with pytest.raises(ValueError, match="n は 1 以上"):
+        principal_portfolios(SimpleReturn(E), x, n=0)
+    with pytest.raises(ValueError, match="分かっている exposure"):
+        principal_portfolios(SimpleReturn(E.set_axis(idx[:T] - pd.Timedelta(days=3650))), x)
 
 
 def test_variance_ratio_size_under_null():
-    """方向を別の期間で決めれば、H0 の下で p ≤ 0.1 になる割合は 0.1"""
-    p = np.array([MosaicTest(statistic=VarianceRatio(v), n_perm=19, seed=s).fit(r, x).pvalue
-                  for s in range(200) for v, r, x in [halves(seed=s)]])
+    """portfolio を別の期間で決めれば、H0 の下で p ≤ 0.1 になる割合は 0.1"""
+    p = np.array([MosaicTest(statistic=VarianceRatio(w), n_perm=19, seed=s).fit(r, x).pvalue
+                  for s in range(200) for w, r, x in [quarters(seed=s)]])
     assert 0.06 < (p <= 0.1).mean() < 0.15
 
 
 def test_variance_ratio_finds_a_lasting_factor():
-    """前半から続く足りないファクターは、前半で決めた方向で、後半に見つかる"""
-    v, r, x = halves(missing=0.5)
-    res = MosaicTest(statistic=VarianceRatio(v), n_perm=49).fit(r, x)
+    """前の 3 期から続く足りないファクターは、そこで作った portfolio で、残りの 1 期に見つかる"""
+    w, r, x = quarters(missing=0.5)
+    res = MosaicTest(statistic=VarianceRatio(w), n_perm=49).fit(r, x)
     assert res.pvalue == 1 / 50 and res.statistic > 2
     full = CrossSectionalRegression().fit(r, x).resid
-    assert VarianceRatio(v)(full) > res.statistic               # タイルの回帰は、足りない loading の一部も消す
+    assert VarianceRatio(w)(full) > res.statistic              # タイルの回帰は、足りない loading の一部も消す
+
+
+def test_tile_scale_keeps_series_scale():
+    """タイルの正規化は系列ごとの大きさを残す。ほかの統計量は大きさによらないので、値は変わらない"""
+    from tsmini.mosaic import _tile_scaled
+    r, x = panel()
+    test = MosaicTest()
+    _, _, _, R, X, _ = test.regression.inputs(r, x)
+    E, groups = test._residuals(R, X, None, np.random.default_rng(0))
+    Z = _tile_scaled(E, groups, 10)
+    scale = np.nanstd(Z, axis=0)
+    assert np.std(scale) > 0.1 * np.mean(scale)
+    for statistic in [MMC(), QMC(), MaxEig()]:
+        assert statistic(Z) == pytest.approx(statistic(Z / scale))
