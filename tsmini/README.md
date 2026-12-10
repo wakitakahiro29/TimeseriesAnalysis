@@ -212,10 +212,11 @@ res = CrossSectionalRegression().fit(ret, exposure)
 res.coef, res.resid                              # ファクターリターン g と残差（どちらも ret と同じ型）
 res = CrossSectionalRegression().fit(ret, exposure, weights=Dimensionless(np.sqrt(mcap), period=(0, 1)))   # 重み付き
 
-# 業種 dummy があるとき：定数項と業種を両方入れ、業種のファクターリターンの時価総額加重和 = 0 という制約で決める
-exposure = Exposure.from_frames({"value": value, "size": size, **industry_dummies})    # 業種ごとに 0/1 の DataFrame
-cs = CrossSectionalRegression(industries=list(industry_dummies))
-res = cs.fit(ret, exposure, weights=Dimensionless(np.sqrt(mcap), period=(0, 1)), cap=Dimensionless(mcap, period=(0, 1)))
+# 業種 dummy があるとき：定数項なしで回帰し、業種のリターンを「市場」と「業種の市場との差」に分ける
+exposure = Exposure.from_frames({"value": value, **industry_dummies})     # 業種ごとに 0/1 の DataFrame
+res = CrossSectionalRegression(intercept=False).fit(ret, exposure)
+res = split_market(res, ret, exposure, list(industry_dummies), cap=Dimensionless(mcap, period=(0, 1)))
+res.coef                                         # "market"、"value"、業種（時価総額加重で足すと 0）
 
 TimeSeriesRegression(nw_lags=5).fit(res.coef)    # Fama–MacBeth：g の平均（alpha）と t 値
 CovEstimator().fit(res.coef)                     # ファクターの共分散
@@ -225,8 +226,8 @@ CovEstimator().fit(res.coef)                     # ファクターの共分散
 - **時系列回帰の残差**：係数を全期間で推定するので、残差は先の data を含みます。過去の予測の評価には使えません。
 - **欠損**：クロスセクション回帰では、y か exposure が NaN の系列を、その時点の回帰から外します。係数が決まらない時点は返しません。
 - **重み**：`weights` を渡すと、時点ごとに Σ_a w_a ε_a² を最小にします（例：Barra の時価総額の平方根）。exposure と同じく、期間の初めに分かっていた値として period=(0, 1) で渡します。NaN の重みの系列は、その時点の回帰から外します。負の重みはエラーです。残差は重みを掛けない r − X g です。
-- **定数項**：クロスセクション回帰は、既定で定数項 `"const"` を足します。業種 dummy のように足すと 1 になる exposure があるときは、`industries` を使うか、`intercept=False` にします。
-- **業種の制約（`industries`）**：業種 dummy（各系列で足すと 1）の名前を渡すと、定数項と業種を両方入れ、時点ごとに Σ_j c_j g_j = 0 という制約で係数を決めます。c_j は業種 j に属する系列の `cap` の和（例：時価総額。exposure と同じく period=(0, 1) で渡す）で、`cap` を渡さなければ系列の数です。定数項は市場全体（時価総額加重）のリターン、業種のリターンはそこからの差になります。残差は `intercept=False` で業種だけを入れたときと同じで、変わるのは係数の分け方だけです。`cap` が NaN の系列は、その時点の回帰から外します。
+- **定数項**：クロスセクション回帰は、既定で定数項 `"const"` を足します。業種 dummy のように足すと 1 になる exposure があるときは、`intercept=False` にします。
+- **市場と業種（`split_market`）**：業種 dummy（各系列で足すと 1）で回帰した業種のリターン h_j を、市場 m = Σ_j c_j h_j / Σ_j c_j と、業種の市場との差 h_j − m に分けます。c_j は、その時点の回帰に使った系列のうち業種 j の系列の `cap` の和（例：時価総額。exposure と同じく period=(0, 1)）で、`cap` を渡さなければ系列の数です。定数項と業種を両方入れ、「業種のファクターリターンの時価総額加重和 = 0」という制約で解いた回帰と同じ答えになります。業種以外の係数と残差は変わりません。回帰に渡した `ret` と `exposure` も渡します（係数が決まらなかった時点は結果に無いので、結果だけでは並べ直せないため）。
 
 ## 11. 探索的データ分析
 
@@ -267,7 +268,7 @@ model.to_cov([date])                         # 最適化などで N × N の行�
 F_ij = X_ik G_kl X_jl + δ_ij s_i²      G：ファクターリターンの共分散、s：残差のボラティリティ
 ```
 
-- **重み**：回帰に重みを付けるときは `est.fit(ret, exposure=exposure, weights=weights)` とします。業種の制約の重みは `cap=mcap` で渡します（`regression=CrossSectionalRegression(industries=...)`、10 章）。
+- **重み**：回帰に重みを付けるときは `est.fit(ret, exposure=exposure, weights=weights)` とします。
 - **補正**：`.vra()` は全体に付けられます。固有値調整は `factor=CovEstimator().eigen_adjust()` のように、ファクターの共分散に付けます。
 - **時点**：時点 t の予測には、t で分かっている最新の exposure を使います。exposure は月次でもかまいません。
 - **上場したばかりの銘柄**：固有のボラティリティが推定できるまで NaN です。保有が 0 なら、portfolio のリスクは計算できます。
@@ -290,6 +291,6 @@ MosaicTest().fit(ret, exposure, weights)   # 重み付きの回帰（10 章）
 - **正規化**：どの統計量も、残差を σ̂_a ŝ（系列の標準偏差と、その日の大きさ）で割ってから計算します。全系列に共通のボラティリティの変動があると、残差は無相関でも独立ではなく、割らないと棄却しすぎます（模擬データで、p ≤ 0.1 の割合が MMC で 0.41 → 割ると 0.09）。
 - **その日の大きさ ŝ（`day_scale`）**：既定の `"tile"` は、統計量に渡す前に、タイルの中だけで ŝ_{g,t} を計算して割ります。タイルの行は並べ替えでもまとまって動くので、実データと並べ替えで ŝ の意味が同じになります。`"all"` は、統計量が受け取った行列の全系列から ŝ_t を計算します。並べ替えた行列では、行 t の中身がタイルごとに block 内の別の日から来るので、ŝ_t は何日かの大きさを混ぜたものになります。block の途中でボラティリティが跳ねるとき（模擬データ：ランダムな 20 日から 3 日間ボラが 3 倍）、`MaxEig` の 5% 水準の棄却率は `"all"` で 17%、`"tile"` で 6% でした。検出力（年率 2% のファクターが足りないとき）は 66% と 70% で、差はありませんでした。
 - **自分の統計量**：残差の行列（日 × 系列、NaN は使わないマス）を受け取って数を返す関数なら渡せます。正規化は、受け取った行列から毎回計算してください。
-- **業種**：`regression=CrossSectionalRegression(industries=...)` でも使えます。タイルの残差は制約に依らないので（10 章）、タイルでは定数項なしで回帰します。タイルの系列で exposure が全部 0 の説明変数（タイルに居ない業種など）は、そのタイルの回帰から外します。
+- **業種 dummy**：`regression=CrossSectionalRegression(intercept=False)` で使えます。タイルの系列で exposure が全部 0 の説明変数（タイルに居ない業種など）は、そのタイルの回帰から外します。
 - **欠損**：block の途中で欠ける系列は、その block では使いません。
 - **再現性**：`seed` が同じなら、`n_jobs` を変えても結果は同じです。

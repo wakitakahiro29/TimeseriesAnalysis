@@ -16,7 +16,7 @@
 - [evaluation](#evaluation)：`bias`、`qlike`、`qlike_loss`、`standardize`
 - [adjust](#adjust)：`apply_eigen_adjust`、`apply_vra`
 - [estimators](#estimators)：`CorrEstimator`、`CovEstimator`、`Estimator`、`RiskEstimator`、`VolEstimator`
-- [regression](#regression)：`CrossSection`、`CrossSectionalFit`、`CrossSectionalRegression`、`TimeSeriesFit`、`TimeSeriesRegression`
+- [regression](#regression)：`CrossSection`、`CrossSectionalFit`、`CrossSectionalRegression`、`TimeSeriesFit`、`TimeSeriesRegression`、`split_market`
 - [factor](#factor)：`FactorCovEstimator`
 - [mosaic](#mosaic)：`MMC`、`MaxEig`、`MosaicTest`、`SparsePCAR2`、`TestResult`
 - [explore](#explore)：`acf`、`acf_null_var`、`cross_corr`、`cross_corr_null_var`、`qq`、`variance_ratio`、`variance_ratio_null_var`
@@ -50,7 +50,7 @@ module
   evaluation   standardize, bias, qlike, qlike_loss
   adjust       apply_vra, apply_eigen_adjust
   estimators   Estimator → RiskEstimator → {VolEstimator, CovEstimator, CorrEstimator}
-  regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}
+  regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}, split_market
   factor       RiskEstimator → FactorCovEstimator（ファクターリスクモデル）
   mosaic       MosaicTest（統計量 MMC, MaxEig, SparsePCAR2）と、検定の結果 TestResult
   explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
@@ -754,19 +754,15 @@ resid: Increment                                           # t × a : 回帰に�
 
 ```text
 時点 t ごとに y_{a,t} = X_{ak,t-1} g_{k,t} + ε_{a,t}（exposure は期間の初めに分かっていたもの）
-intercept = True なら定数項 "const" を足す。
-industries：業種 dummy の exposure の名前（各系列で足すと 1）。定数項と業種を両方入れ、
-業種のファクターリターンの加重和が 0（Σ_j c_j g_j = 0）という制約で係数を決める。c_j は業種 j の系列の cap の和で、
-cap を渡さなければ系列の数。残差は、定数項を入れずに業種だけで回帰したときと同じ。
-weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）。
-cap（t × a の TS）も同じく期間の初めの値（例：時価総額）
+intercept = True なら定数項 "const" を足す。業種 dummy のように、足すと 1 になる exposure があるときは False にする
+（市場と、業種の市場との差に分けるときは、結果を split_market に渡す）。
+weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）
 ```
 
 フィールドと属性：
 
 ```python
 intercept: bool = True
-industries: tuple = ()
 ```
 
 #### `design(X: pd.DataFrame, exposure: Exposure, names: list) -> tuple[np.ndarray, list]`
@@ -775,22 +771,33 @@ industries: tuple = ()
 exposure と同じ columns の X（t × (a, k)）を、説明変数 X_tak（定数項を含む）とその名前にする
 ```
 
-#### `inputs(y: Increment, exposure: Exposure, weights: TS | None = None, cap: TS | None = None)`
+#### `inputs(y: Increment, exposure: Exposure, weights: TS | None = None)`
 
 ```text
-y、exposure、weights、cap を並べる → (時点, 系列の名前, 説明変数の名前, R_ta, X_tak, W_ta か None, C_ta か None)
+y、exposure、weights を並べる → (時点, 系列の名前, 説明変数の名前, R_ta, X_tak, W_ta か None)
 ```
 
-#### `cross_section(y: Increment, exposure: Exposure, weights: TS | None = None, cap: TS | None = None) -> CrossSection`
+#### `cross_section(y: Increment, exposure: Exposure, weights: TS | None = None) -> CrossSection`
 
 ```text
-時点ごとの回帰を作る。y、exposure、weights、cap が NaN の系列は、その時点の回帰から外す
+時点ごとの回帰を作る。y、exposure、weights が NaN の系列は、その時点の回帰から外す
 ```
 
-#### `fit(y: Increment, exposure: Exposure, weights: TS | None = None, cap: TS | None = None) -> CrossSectionalFit`
+#### `fit(y: Increment, exposure: Exposure, weights: TS | None = None) -> CrossSectionalFit`
 
 ```text
 係数が決まらない時点は返さない
+```
+
+### `split_market(fit: CrossSectionalFit, y: Increment, exposure: Exposure, industries, cap: TS | None = None) -> CrossSectionalFit`
+
+```text
+業種 dummy（各系列で足すと 1）を入れた、intercept=False のクロスセクション回帰の結果 fit と、
+その回帰に渡した y、exposure を受け取り、
+業種の係数 h_j を、市場 m = Σ_j c_j h_j / Σ_j c_j と、業種の市場との差 g_j = h_j − m に分ける（Σ_j c_j g_j = 0）。
+c_j は、その時点の回帰に使った系列のうち、業種 j の系列の cap の和（cap を渡さなければ系列の数。cap が NaN の系列は数えない）。
+cap は exposure と同じく期間の初めに分かっていた値（例：時価総額）。業種以外の係数と残差は変えない。
+定数項と業種を両方入れ、Σ_j c_j g_j = 0 の制約で解いた回帰と同じ答えになる
 ```
 
 ## factor
@@ -808,7 +815,7 @@ y、exposure、weights、cap を並べる → (時点, 系列の名前, 説明�
 ```text
 F_ij = X_ik G_kl X_jl + δ_ij s_i²。fit(x, exposure=...) で使う
 G_kl：回帰で取り出したファクターリターンの共分散（factor で推定）、s_i：残差のボラティリティ（specific で推定）
-回帰に重みを付けるときは fit(x, exposure=..., weights=...)。業種の制約の重みは fit(..., cap=...)（CrossSectionalRegression）
+回帰に重みを付けるときは fit(x, exposure=..., weights=...)
 固有値調整は、factor=CovEstimator().eigen_adjust() のように、ファクターの共分散に付ける
 ```
 
@@ -908,7 +915,6 @@ exposure_at：タイルの回帰に使う exposure と weights。"date"（既定
 （exposure の変化が十分遅ければ、並べ替えはほぼ正確）。"block_start" は block の初めの値を block の中で使う
 （残差がタイルの ε だけで決まるので、並べ替えは正確）。
 block の途中で欠ける系列は、その block では使わない。タイルの系列で exposure が全部 0 の説明変数は、そのタイルの回帰から外す。
-regression に industries があっても、タイルの残差は定数項なしで業種だけの回帰で作る（残差は制約付きと同じ）。
 day_scale：その日の大きさ ŝ を計算する範囲。"tile"（既定）は、統計量に渡す前にタイルの中だけで ŝ_{g,t} を
 計算して割る（タイルの行は並べ替えでもまとまって動くので、実データと並べ替えで ŝ の意味が同じになる）。
 "all" は、統計量の中で全系列から ŝ_t を計算する（並べ替えた行列では別々の日の大きさが混ざる）

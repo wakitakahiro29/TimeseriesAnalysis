@@ -4,7 +4,7 @@ import pytest
 
 from conftest import frame
 from tsmini import (EWMA, Change, Cov, CovEstimator, CrossSectionalRegression, Dimensionless, Exposure,
-                    SimpleReturn, TimeSeriesRegression)
+                    SimpleReturn, TimeSeriesRegression, split_market)
 
 
 def _white_nw_se(X, e, lags):
@@ -95,7 +95,7 @@ def test_cross_sectional_regression_with_dummies(panel):
     d = frames["value"] * 0
     d.iloc[:, :4] = 1
     x = Exposure.from_frames({"A": d, "B": 1 - d})
-    with pytest.raises(ValueError, match="industries"):
+    with pytest.raises(ValueError, match="intercept=False"):
         CrossSectionalRegression().fit(ret, x)
     res = CrossSectionalRegression(intercept=False).fit(ret, x)
     assert np.allclose(res.coef.data["A"], ret.data.iloc[1:, :4].mean(axis=1))
@@ -147,65 +147,62 @@ def test_weights_must_be_nonnegative(panel):
 
 @pytest.fixture
 def industry_panel():
-    """3 業種（系列が途中で業種を移る）と、業種でない exposure "value"。r に誤差がある"""
+    """3 業種（系列 c0 が途中で業種を移る）と、業種でない exposure "value"。r には誤差と欠損がある"""
     rng = np.random.default_rng(7)
     T, N = 120, 12
     idx = pd.bdate_range("2020-01-01", periods=T)
     names = [f"c{a}" for a in range(N)]
     ind = np.tile(np.arange(N) % 3, (T, 1))
-    ind[60:, 0] = 1                                            # 途中で業種を移る
+    ind[60:, 0] = 1
     dummies = {f"I{j}": pd.DataFrame((ind == j).astype(float), index=idx, columns=names) for j in range(3)}
     value = pd.DataFrame(rng.standard_normal((T, N)), index=idx, columns=names)
     x = Exposure.from_frames({"value": value, **dummies})
     r = pd.DataFrame(rng.standard_normal((T, N)) * 0.01, index=idx, columns=names)
+    r.iloc[80, 3] = np.nan                                     # 回帰に使わない系列は、c にも数えない
     cap = pd.DataFrame(rng.uniform(1, 10, (T, N)), index=idx, columns=names)
     return SimpleReturn(r), x, Dimensionless(cap, period=(0, 1))
 
 
+def _constrained(X, r, c, w):
+    """min Σ w ε² s.t. c'b = 0 を KKT 方程式で解く"""
+    XtW = X.T * w
+    kkt = np.block([[2 * XtW @ X, c[:, None]], [c[None, :], np.zeros((1, 1))]])
+    return np.linalg.solve(kkt, np.r_[2 * XtW @ r, 0])[:-1]
+
+
 @pytest.mark.parametrize("use_cap", [False, True])
-def test_industry_constraint(industry_panel, use_cap):
-    """業種のファクターリターンの加重和が 0。係数は、制約付き最小 2 乗を KKT 方程式で解いたものと同じ。
-    残差は、定数項なしで業種だけで回帰したものと同じ"""
+@pytest.mark.parametrize("use_weights", [False, True])
+def test_split_market_is_constrained_regression(industry_panel, use_cap, use_weights):
+    """定数項と業種を両方入れ、Σ_j c_j g_j = 0 の制約で解いた回帰と同じ。業種以外の係数と残差は変わらない"""
     ret, x, cap = industry_panel
-    model = CrossSectionalRegression(industries=["I0", "I1", "I2"])
-    res = model.fit(ret, x, cap=cap if use_cap else None)
-    assert res.coef.names == ["const", "value", "I0", "I1", "I2"]
-    t = 80                                                     # r の行 t は、行 t − 1 の exposure と cap を使う
-    e = x.data.iloc[t - 1]
-    D = np.column_stack([e.xs(f"I{j}", level=1) for j in range(3)])
-    X = np.column_stack([np.ones(12), e.xs("value", level=1), D])
-    c_a = cap.data.iloc[t - 1].to_numpy() if use_cap else np.ones(12)
-    c = np.r_[0, 0, c_a @ D]
-    kkt = np.block([[2 * X.T @ X, c[:, None]], [c[None, :], np.zeros((1, 1))]])
-    b = np.linalg.solve(kkt, np.r_[2 * X.T @ ret.data.iloc[t].to_numpy(), 0])[:5]
-    assert np.allclose(res.coef.data.iloc[t - 1], b)
-    g = res.coef.data[["I0", "I1", "I2"]].to_numpy()
-    C = (cap.data.shift(1).to_numpy() if use_cap else np.ones((120, 12)))[1:]
-    w = np.stack([(C * (x.data.xs(f"I{j}", axis=1, level=1).shift(1).to_numpy()[1:])).sum(axis=1) for j in range(3)], 1)
-    assert np.allclose((w * g).sum(axis=1), 0, atol=1e-12)
-    plain = CrossSectionalRegression(intercept=False).fit(ret, x)
-    assert np.allclose(res.resid.data, plain.resid.data)
+    weights = Dimensionless(np.sqrt(cap.data), period=(0, 1)) if use_weights else None
+    fit = CrossSectionalRegression(intercept=False).fit(ret, x, weights)
+    res = split_market(fit, ret, x, ["I0", "I1", "I2"], cap if use_cap else None)
+    assert type(res.coef) is SimpleReturn and res.coef.names == ["market", "value", "I0", "I1", "I2"]
+    assert res.resid is fit.resid and np.allclose(res.coef.data["value"], fit.coef.data["value"])
+    for t in (10, 80):                                         # r の行 t は、行 t − 1 の exposure と cap を使う
+        keep = ret.data.iloc[t].notna().to_numpy()
+        e = x.data.iloc[t - 1]
+        D = np.column_stack([e.xs(f"I{j}", level=1) for j in range(3)])[keep]
+        X = np.column_stack([np.ones(12), e.xs("value", level=1)])[keep]
+        X = np.column_stack([X, D])
+        c_a = cap.data.iloc[t - 1].to_numpy()[keep] if use_cap else np.ones(keep.sum())
+        w = np.sqrt(cap.data.iloc[t - 1].to_numpy()[keep]) if use_weights else np.ones(keep.sum())
+        b = _constrained(X, ret.data.iloc[t].to_numpy()[keep], np.r_[0, 0, c_a @ D], w)
+        assert np.allclose(res.coef.data.loc[ret.data.index[t]], b)
 
 
-def test_industry_constraint_with_weights(industry_panel):
-    """重みを付けても制約は保たれ、残差は定数項なしの重み付き回帰と同じ"""
+def test_split_market_errors(industry_panel):
     ret, x, cap = industry_panel
-    w = Dimensionless(np.sqrt(cap.data), period=(0, 1))
-    res = CrossSectionalRegression(industries=("I0", "I1", "I2")).fit(ret, x, weights=w, cap=cap)
-    plain = CrossSectionalRegression(intercept=False).fit(ret, x, weights=w)
-    assert np.allclose(res.resid.data, plain.resid.data)
-
-
-def test_industry_constraint_errors(industry_panel):
-    ret, x, cap = industry_panel
-    with pytest.raises(ValueError, match="intercept=True"):
-        CrossSectionalRegression(intercept=False, industries=["I0"])
-    with pytest.raises(ValueError, match="exposure にありません"):
-        CrossSectionalRegression(industries=["I9"]).fit(ret, x)
+    fit = CrossSectionalRegression(intercept=False).fit(ret, x)
+    with pytest.raises(ValueError, match="intercept=False"):
+        split_market(CrossSectionalRegression().fit(ret, Exposure.from_frames({"v": x.data.xs("value", axis=1, level=1)})),
+                     ret, x, ["I0"])
+    with pytest.raises(ValueError, match="係数にありません"):
+        split_market(fit, ret, x, ["I9"])
     with pytest.raises(ValueError, match="足すと 1"):
-        CrossSectionalRegression(industries=["I0", "I1"]).fit(ret, x)
-    with pytest.raises(ValueError, match="industries を使うときだけ"):
-        CrossSectionalRegression().fit(ret, x, cap=cap)
+        split_market(fit, ret, x, ["I0", "I1"])
     with pytest.raises(ValueError, match="cap は 0 以上"):
-        CrossSectionalRegression(industries=["I0", "I1", "I2"]).fit(ret, x, cap=Dimensionless(-cap.data, period=(0, 1)))
-    assert repr(CrossSectionalRegression(industries=["I0"])) == "CrossSectionalRegression(intercept=True, industries=('I0',))"
+        split_market(fit, ret, x, ["I0", "I1", "I2"], Dimensionless(-cap.data, period=(0, 1)))
+    with pytest.raises(TypeError, match="cap"):
+        split_market(fit, ret, x, ["I0", "I1", "I2"], cap.data)

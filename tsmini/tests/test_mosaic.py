@@ -113,7 +113,7 @@ def test_statistics():
 
 def test_repr():
     assert repr(MosaicTest(n_perm=99)) == ("MosaicTest(statistic=MMC(), block=10, group_size=5, n_perm=99, seed=0, "
-                                           "n_jobs=1, regression=CrossSectionalRegression(intercept=True, industries=()), day_scale='tile', "
+                                           "n_jobs=1, regression=CrossSectionalRegression(intercept=True), day_scale='tile', "
                                            "exposure_at='date')")
     with pytest.raises(ValueError, match="day_scale"):
         MosaicTest(day_scale="block")
@@ -124,7 +124,7 @@ def test_tile_scale_commutes_with_permutation():
     from tsmini.mosaic import _tile_scaled
     r, x = panel()
     test = MosaicTest(day_scale="tile")
-    _, _, _, R, X, _, _ = test.regression.inputs(r, x)
+    _, _, _, R, X, _ = test.regression.inputs(r, x)
     E, groups = test._residuals(R, X, None, np.random.default_rng(0))
     rng = np.random.default_rng(1)
     T, N = E.shape
@@ -155,15 +155,11 @@ def test_mosaic_accepts_weights():
     assert np.allclose(MosaicTest(n_perm=9).fit(r, x, w).null, MosaicTest(n_perm=9).fit(r, x).null)
 
 
-def test_mosaic_with_industries():
-    """業種の制約付きの回帰でも動き、タイルの残差は定数項なしで業種だけの回帰と同じ。
-    タイルに居ない業種は、そのタイルの回帰から外す（業種が多くても NaN にならない）"""
+def test_mosaic_with_many_industries():
+    """業種 dummy が多いと、タイルに居ない業種が出る。その業種はタイルの回帰から外すので、残差は NaN にならない"""
     r, x = panel(N=60, seed=3)
-    ind = np.arange(60) % 6
+    ind = np.arange(60) % 20
     frames = {"x": x.data.xs("x", axis=1, level=1)}
-    frames |= {f"I{j}": frames["x"] * 0 + (ind == j) for j in range(6)}
-    xi = Exposure.from_frames(frames)
-    res = MosaicTest(n_perm=9, regression=CrossSectionalRegression(industries=[f"I{j}" for j in range(6)])).fit(r, xi)
-    plain = MosaicTest(n_perm=9, regression=CrossSectionalRegression(intercept=False)).fit(r, xi)
-    assert np.allclose(res.resid.data, plain.resid.data, equal_nan=True) and np.allclose(res.null, plain.null)
-    assert res.resid.data.iloc[1:].notna().all().all()
+    frames |= {f"I{j}": frames["x"] * 0 + (ind == j) for j in range(20)}
+    res = MosaicTest(n_perm=9, regression=CrossSectionalRegression(intercept=False)).fit(r, Exposure.from_frames(frames))
+    assert res.resid.data.notna().all().all() and np.isfinite(res.null).all()

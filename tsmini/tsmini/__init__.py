@@ -23,7 +23,7 @@ module
   evaluation   standardize, bias, qlike, qlike_loss
   adjust       apply_vra, apply_eigen_adjust
   estimators   Estimator → RiskEstimator → {VolEstimator, CovEstimator, CorrEstimator}
-  regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}
+  regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}, split_market
   factor       RiskEstimator → FactorCovEstimator（ファクターリスクモデル）
   mosaic       MosaicTest（統計量 MMC, MaxEig, SparsePCAR2）と、検定の結果 TestResult
   explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
@@ -44,7 +44,7 @@ from .matrix import Corr, Cov, Exposure, FactorCov, MatrixTS
 from .mosaic import MMC, MaxEig, MosaicTest, SparsePCAR2, TestResult
 from .plot import plot_acf, plot_corr, plot_lead_lag, plot_qq, plot_variance_ratio
 from .regression import (CrossSection, CrossSectionalFit, CrossSectionalRegression, TimeSeriesFit,
-                         TimeSeriesRegression)
+                         TimeSeriesRegression, split_market)
 from .series import Change, Increment, Position, SimpleReturn, Vol, horizon_sum
 from .simulate import (regime_path, simulate_arma, simulate_bekk, simulate_changes, simulate_garch,
                        simulate_returns, sv_path)
@@ -58,6 +58,7 @@ __all__ = [
     "FactorCovEstimator",
     "MosaicTest", "TestResult", "MMC", "MaxEig", "SparsePCAR2",
     "TimeSeriesRegression", "TimeSeriesFit", "CrossSectionalRegression", "CrossSectionalFit", "CrossSection",
+    "split_market",
     "standardize", "bias", "qlike", "qlike_loss",
     "apply_vra", "apply_eigen_adjust",
     "acf", "acf_null_var", "variance_ratio", "variance_ratio_null_var", "cross_corr", "cross_corr_null_var", "qq",
