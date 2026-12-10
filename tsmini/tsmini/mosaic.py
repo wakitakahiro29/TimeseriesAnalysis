@@ -137,7 +137,10 @@ class MosaicTest(Estimator):
     exposure と weights は、block の初めに分かっているものを block の中で使う（日ごとに変わると、並べ替えが正確でなくなる）。
     block の途中で欠ける系列は、その block では使わない。
     statistic=FactorCorr() なら、残差とファクターリターンの相関を調べる。ファクターリターンは、タイルごとに
-    そのタイル以外の系列で推定する。並べ替えるのは残差だけ"""
+    そのタイル以外の系列で推定する。並べ替えるのは残差だけ。
+    day_scale：統計量に渡す前に、その日の大きさ ŝ_t で割る範囲。"all" は統計量の中で全系列から計算する（既定）。
+    "tile" は先にタイルの中だけで ŝ_{g,t} を計算して割る（タイルの行は並べ替えでもまとまって動くので、
+    実データと並べ替えで ŝ の意味が同じになる。代わりに ŝ_{g,t} は少ない系列から計算するのでノイズが大きい）"""
     statistic: object = MMC()
     block: int = 10
     group_size: int = 5
@@ -145,10 +148,13 @@ class MosaicTest(Estimator):
     seed: int = 0
     n_jobs: int = 1
     regression: CrossSectionalRegression = CrossSectionalRegression()
+    day_scale: str = "all"
 
     def __post_init__(self):
         if self.block < 2 or self.n_perm < 1 or self.group_size < 1:
             raise ValueError("block は 2 以上、n_perm と group_size は 1 以上です")
+        if self.day_scale not in ("all", "tile"):
+            raise ValueError(f"day_scale は 'all' か 'tile' です（{self.day_scale!r} が渡されました）")
 
     def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> TestResult:
         index, names, _, R, X, W = self.regression.inputs(y, exposure, weights)
@@ -157,10 +163,11 @@ class MosaicTest(Estimator):
         E, F, groups = self._residuals(R, X, W, np.random.default_rng(group_seed), uses_factors)
         if not np.isfinite(E).any():
             raise ValueError("残差を計算できるタイルがありません（系列が足りないか、exposure が共線です）")
-        statistic = float(_call(self.statistic, E, F))
+        Z = _tile_scaled(E, groups, self.block) if self.day_scale == "tile" else E
+        statistic = float(_call(self.statistic, Z, F))
         chunks = np.array_split(np.arange(self.n_perm), min(self.n_perm, 4 * effective_n_jobs(self.n_jobs)))
         null = np.concatenate(Parallel(n_jobs=self.n_jobs)(
-            delayed(_null)(E, F, groups, self.block, [perm_seeds[i] for i in c], self.statistic) for c in chunks))
+            delayed(_null)(Z, F, groups, self.block, [perm_seeds[i] for i in c], self.statistic) for c in chunks))
         return TestResult(statistic=statistic, null=null, pvalue=_pvalue(statistic, null),
                           resid=y._new(pd.DataFrame(E, index=index, columns=names)))
 
@@ -189,6 +196,20 @@ class MosaicTest(Estimator):
                     if A is not None:
                         F[rows, members] = (R[rows][:, others] @ A.T)[:, None, :]   # このタイルを除いて推定した f̂
         return E, F, groups
+
+
+def _tile_scaled(E: np.ndarray, groups: np.ndarray, block: int) -> np.ndarray:
+    """ε / (σ̂_a ŝ_{g,t})。ŝ_{g,t} はタイル（block × グループ g）の中の、日 t の 2 乗平均の平方根。
+    σ̂_a は並べ替えても変わらず、タイルの行はまとまって動くので、並べ替えとこの正規化は入れ替えられる"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)       # 全部 NaN の系列や日
+        Z = E / np.nanstd(E, axis=0)
+        for b, s in enumerate(range(0, len(E), block)):
+            for g in np.unique(groups[b]):
+                cols = groups[b] == g
+                d = np.sqrt(np.nanmean(Z[s:s + block, cols] ** 2, axis=1))
+                Z[s:s + block, cols] /= np.where(d > 0, d, np.nan)[:, None]
+    return Z
 
 
 def _null(E: np.ndarray, F, groups: np.ndarray, block: int, seeds: list, statistic) -> np.ndarray:

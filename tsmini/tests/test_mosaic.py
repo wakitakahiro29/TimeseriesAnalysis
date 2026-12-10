@@ -107,7 +107,39 @@ def test_statistics():
 
 def test_repr():
     assert repr(MosaicTest(n_perm=99)) == ("MosaicTest(statistic=MMC(), block=10, group_size=5, n_perm=99, seed=0, "
-                                           "n_jobs=1, regression=CrossSectionalRegression(intercept=True))")
+                                           "n_jobs=1, regression=CrossSectionalRegression(intercept=True), day_scale='all')")
+    with pytest.raises(ValueError, match="day_scale"):
+        MosaicTest(day_scale="block")
+
+
+def test_tile_scale_commutes_with_permutation():
+    """タイルの中で計算する ŝ_{g,t} で割ることと、タイルの中で日を並べ替えることは、順番を入れ替えても同じ"""
+    from tsmini.mosaic import _tile_scaled
+    r, x = panel()
+    test = MosaicTest(day_scale="tile")
+    _, _, _, R, X, _ = test.regression.inputs(r, x)
+    E, _, groups = test._residuals(R, X, None, np.random.default_rng(0))
+    rng = np.random.default_rng(1)
+    T, N = E.shape
+    src = np.empty((T, N), int)
+    for b, s in enumerate(range(0, T, 10)):
+        L = min(10, T - s)
+        src[s:s + L] = s + np.argsort(rng.random((groups[b].max() + 1, L)), axis=1)[groups[b]].T
+    rows = np.arange(N)
+    assert np.allclose(_tile_scaled(E[src, rows], groups, 10), _tile_scaled(E, groups, 10)[src, rows], equal_nan=True)
+
+
+def test_tile_scale_with_volatility_spikes():
+    """block の途中でボラティリティが跳ねても、day_scale="tile" なら棄却しすぎない"""
+    def spiky(s):
+        r, x = panel(T=400, seed=s)
+        m = np.ones(400)
+        for d in np.random.default_rng(s + 99).choice(397, 10, replace=False):
+            m[d:d + 3] *= 3
+        return SimpleReturn(r.data.mul(m, axis=0)), x
+    p = np.array([MosaicTest(statistic=MaxEig(), n_perm=19, seed=s, day_scale="tile").fit(*spiky(s)).pvalue
+                  for s in range(150)])
+    assert (p <= 0.1).mean() < 0.17
 
 
 def test_mosaic_accepts_weights():
