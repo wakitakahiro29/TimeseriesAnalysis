@@ -762,6 +762,7 @@ resid: Increment                                           # t × a : 回帰に�
 ```text
 時点 t ごとに y_{a,t} = X_{ak,t-1} g_{k,t} + ε_{a,t}（exposure は期間の初めに分かっていたもの）
 intercept = True なら定数項 "const" を足す。業種 dummy のように、足すと 1 になる exposure があるときは False にする
+（True のままでも回帰はでき、残差は同じ。ただ定数項と業種の係数は共線で決まらず、そのままでは読めない）
 （市場と、業種の市場との差に分けるときは、結果を split_market に渡す）。
 weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）
 ```
@@ -793,7 +794,7 @@ y、exposure、weights を並べる → (時点, 系列の名前, 説明変数�
 #### `fit(y: Increment, exposure: Exposure, weights: TS | None = None) -> CrossSectionalFit`
 
 ```text
-係数が決まらない時点は返さない
+回帰できない時点（系列の数が、exposure の張る次元以下）は返さない
 ```
 
 ### `split_market(fit: CrossSectionalFit, y: Increment, exposure: Exposure, industries, cap: TS | None = None) -> CrossSectionalFit`
@@ -804,7 +805,8 @@ y、exposure、weights を並べる → (時点, 系列の名前, 説明変数�
 業種の係数 h_j を、市場 m = Σ_j c_j h_j / Σ_j c_j と、業種の市場との差 g_j = h_j − m に分ける（Σ_j c_j g_j = 0）。
 c_j は、その時点の回帰に使った系列のうち、業種 j の系列の cap の和（cap を渡さなければ系列の数。cap が NaN の系列は数えない）。
 cap は exposure と同じく期間の初めに分かっていた値（例：時価総額）。業種以外の係数と残差は変えない。
-定数項と業種を両方入れ、Σ_j c_j g_j = 0 の制約で解いた回帰と同じ答えになる
+定数項と業種を両方入れ、Σ_j c_j g_j = 0 の制約で解いた回帰と同じ答えになる。
+その時点に系列が 1 つも無い業種は、g_j = 0
 ```
 
 ## factor

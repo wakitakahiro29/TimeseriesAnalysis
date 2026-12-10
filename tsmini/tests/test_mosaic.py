@@ -163,3 +163,5 @@ def test_mosaic_with_many_industries():
     frames |= {f"I{j}": frames["x"] * 0 + (ind == j) for j in range(20)}
     res = MosaicTest(n_perm=9, regression=CrossSectionalRegression(intercept=False)).fit(r, Exposure.from_frames(frames))
     assert res.resid.data.notna().all().all() and np.isfinite(res.null).all()
+    both = MosaicTest(n_perm=9).fit(r, Exposure.from_frames(frames))   # 定数項も入れると共線だが、残差は同じ
+    assert np.allclose(both.resid.data, res.resid.data)

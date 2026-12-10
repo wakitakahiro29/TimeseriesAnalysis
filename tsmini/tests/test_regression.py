@@ -46,13 +46,41 @@ def test_signal_explains_next_period():
     assert np.allclose(res.beta, 0.5) and len(res.resid.data) == 199
 
 
-def test_regression_rejects_unalignable_and_collinear():
+def test_regression_rejects_unalignable_and_short():
     f = frame(np.random.default_rng(2).standard_normal((100, 1)))
     y = Change(f)
     with pytest.raises(ValueError, match="並べられる"):
         TimeSeriesRegression().fit(y, Dimensionless(f))        # period (0, 0)：予測でも、同じ期間の実現でもない
-    with pytest.raises(ValueError, match="共線"):
-        TimeSeriesRegression().fit(y, Change(pd.concat({"a": f["c0"], "b": 2 * f["c0"]}, axis=1)))
+    with pytest.raises(ValueError, match="時点が足りません"):
+        TimeSeriesRegression().fit(Change(f.iloc[:2]), Change(f.iloc[:2]))
+
+
+def test_collinear_regression_uses_minimum_norm():
+    """共線なら、残差は共線でない回帰と同じ。係数は、列の大きさをそろえた後の 2 乗和が最小の解"""
+    rng = np.random.default_rng(2)
+    f = frame(rng.standard_normal((100, 1)), columns=["a"])
+    y = Change(frame(0.5 * f.to_numpy() + 0.1 * rng.standard_normal((100, 2))))
+    with pytest.warns(UserWarning, match="共線"):
+        res = TimeSeriesRegression().fit(y, Change(f.assign(b=2 * f["a"])))
+    one = TimeSeriesRegression().fit(y, Change(f))
+    assert np.allclose(res.resid.data, one.resid.data) and np.allclose(res.alpha, one.alpha)
+    assert np.allclose(res.beta["b"], res.beta["a"] / 2)                # |b| = 2|a| なので、そろえると同じ大きさ
+    assert np.allclose(res.beta["a"] + 2 * res.beta["b"], one.beta["a"])
+
+
+def test_ols_matches_pseudo_inverse():
+    from tsmini.regression import _ols
+    rng = np.random.default_rng(3)
+    X = rng.standard_normal((30, 3)) * [1, 100, 0.01]
+    X = np.column_stack([X, X[:, 0] - X[:, 1], np.zeros(30)])         # 共線な列と、全部 0 の列
+    w = rng.uniform(0.5, 2, 30)
+    s = np.sqrt((X**2).sum(axis=0)); s[s == 0] = 1
+    assert np.allclose(_ols(X), np.linalg.pinv(X / s) / s[:, None])
+    y = rng.standard_normal(30)
+    b = _ols(X, w) @ y
+    ref = np.linalg.lstsq(X[:, :3] * np.sqrt(w)[:, None], y * np.sqrt(w), rcond=None)[0]
+    assert np.allclose(X @ b, X[:, :3] @ ref) and b[-1] == 0
+    assert _ols(X[:3]) is None                                         # 観測 3 つで 3 次元：残差が 0
 
 
 @pytest.fixture
@@ -95,10 +123,29 @@ def test_cross_sectional_regression_with_dummies(panel):
     d = frames["value"] * 0
     d.iloc[:, :4] = 1
     x = Exposure.from_frames({"A": d, "B": 1 - d})
-    with pytest.raises(ValueError, match="intercept=False"):
-        CrossSectionalRegression().fit(ret, x)
     res = CrossSectionalRegression(intercept=False).fit(ret, x)
     assert np.allclose(res.coef.data["A"], ret.data.iloc[1:, :4].mean(axis=1))
+    with pytest.warns(UserWarning, match="intercept=False"):           # 定数項と業種は共線
+        both = CrossSectionalRegression().fit(ret, x)
+    assert np.allclose(both.resid.data, res.resid.data)
+    c = both.coef.data
+    assert np.allclose(c["const"] + c["A"], res.coef.data["A"]) and np.allclose(c["const"] + c["B"], res.coef.data["B"])
+
+
+def test_cross_section_keeps_dates_with_an_empty_industry(panel):
+    """ある時点に系列が 1 つも無い業種は、その時点の係数が 0。時点は落とさず、警告もしない"""
+    ret, frames, _ = panel
+    d = frames["value"] * 0
+    d.iloc[:, :4] = 1
+    r = ret.data.copy()
+    r.iloc[50, :4] = np.nan                                            # 時点 50 には、業種 A の系列が無い
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = CrossSectionalRegression(intercept=False).fit(SimpleReturn(r), Exposure.from_frames({"A": d, "B": 1 - d}))
+    assert r.index[50] in res.coef.data.index and res.coef.data.loc[r.index[50], "A"] == 0
+    split = split_market(res, SimpleReturn(r), Exposure.from_frames({"A": d, "B": 1 - d}), ["A", "B"])
+    assert split.coef.data.loc[r.index[50], "A"] == 0 and np.isclose(split.coef.data.loc[r.index[50], "B"], 0)
 
 
 def test_from_matrices_keeps_series_added_later():

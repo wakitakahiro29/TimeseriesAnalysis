@@ -135,7 +135,7 @@ class MosaicTest(Estimator):
         group_seed, *perm_seeds = np.random.SeedSequence(self.seed).spawn(1 + self.n_perm)
         E, groups = self._residuals(R, X, W, np.random.default_rng(group_seed))
         if not np.isfinite(E).any():
-            raise ValueError("残差を計算できるタイルがありません（系列が足りないか、exposure が共線です）")
+            raise ValueError("残差を計算できるタイルがありません（タイルの系列の数が、exposure の張る次元以下です）")
         Z = _tile_scaled(E, groups, self.block) if self.day_scale == "tile" else E
         statistic = float(self.statistic(Z))
         chunks = np.array_split(np.arange(self.n_perm), min(self.n_perm, 4 * effective_n_jobs(self.n_jobs)))

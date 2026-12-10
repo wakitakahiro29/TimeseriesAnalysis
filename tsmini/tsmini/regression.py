@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -20,18 +21,34 @@ from .timeline import realize
 
 def _ols(X: np.ndarray, w: np.ndarray | None = None) -> np.ndarray | None:
     """X: (観測 n, 説明変数 k) → A_kn。係数は b_k = A_kn y_n。w を渡すと重み付き（Σ_n w_n ε_n² を最小にする）。
-    係数が 1 つに決まらないとき（観測が足りない、説明変数が共線）は None"""
+    説明変数が共線なら、当てはめ X b と残差は 1 つに決まるが、係数は決まらないので、
+    列の大きさをそろえた後の係数の 2 乗和が最小の解にする（擬似逆行列）。全部 0 の説明変数の係数は 0。
+    観測の数が、説明変数の張る次元以下（残差が 0 になる）ときは None"""
+    return _ols_rank(X, w)[0]
+
+
+def _ols_rank(X: np.ndarray, w: np.ndarray | None = None) -> tuple[np.ndarray | None, bool]:
+    """_ols と、共線か（全部 0 ではない説明変数の数より、張る次元が小さいか）"""
     if w is not None:
         s = np.sqrt(w)
-        A = _ols(X * s[:, None])
-        return None if A is None else A * s[None, :]             # (X'WX)⁻¹ X'W
+        A, collinear = _ols_rank(X * s[:, None])
+        return (None if A is None else A * s[None, :]), collinear  # (X'WX)⁺ X'W
     scale = np.sqrt((X**2).sum(axis=0))                        # 説明変数の単位の差で、共線と間違えないため
-    if X.shape[0] <= X.shape[1] or (scale == 0).any():
-        return None
+    scale = np.where(scale > 0, scale, 1.0)
     U, d, Vt = np.linalg.svd(X / scale, full_matrices=False)
-    if d[-1] < 1e-10 * d[0]:
-        return None
-    return (Vt.T / d) @ U.T / scale[:, None]
+    rank = int((d > 1e-10 * d[0]).sum()) if d.size and d[0] > 0 else 0
+    collinear = rank < (np.abs(X) > 0).any(axis=0).sum()
+    if X.shape[0] <= rank:
+        return None, collinear
+    return (Vt[:rank].T / d[:rank]) @ U[:, :rank].T / scale[:, None], collinear
+
+
+def _warn_collinear(n: int, what: str) -> None:
+    if n:
+        warnings.warn(f"{what}が共線です（{n} 回）。当てはめと残差は 1 つに決まりますが、係数は決まらないので、"
+                      "列の大きさをそろえた後の 2 乗和が最小の解にしました。係数をそのまま読んだり、"
+                      "係数から共分散を推定したりするときは、共線にならないように説明変数を選びます"
+                      "（業種 dummy なら intercept=False）", stacklevel=3)
 
 
 def _align(x: TS, y: Increment) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -83,9 +100,10 @@ class TimeSeriesRegression(Estimator):
                 raise ValueError(f"{name} に NaN があります（{bad[:5]}）。時系列回帰は NaN を扱わないので、"
                                  "系列を選ぶか期間を切って（between）から渡します")
         X = np.column_stack([np.ones(len(F)), F.to_numpy()])
-        A = _ols(X)
+        A, collinear = _ols_rank(X)
         if A is None:
-            raise ValueError("係数が決まりません（時点が足りないか、factors が共線です）")
+            raise ValueError("時点が足りません（時点の数が、定数項と factors の張る次元以下です）")
+        _warn_collinear(int(collinear), "定数項と factors ")
         b = A @ Y.to_numpy()                                   # b_ka
         e = Y.to_numpy() - X @ b                               # ε_ta
         h = A[:, :, None] * e                                  # h_kta = A_kt ε_ta（係数の誤差への、時点 t の寄与）
@@ -134,6 +152,7 @@ class CrossSectionalFit:
 class CrossSectionalRegression(Estimator):
     """時点 t ごとに y_{a,t} = X_{ak,t-1} g_{k,t} + ε_{a,t}（exposure は期間の初めに分かっていたもの）
     intercept = True なら定数項 "const" を足す。業種 dummy のように、足すと 1 になる exposure があるときは False にする
+    （True のままでも回帰はでき、残差は同じ。ただ定数項と業種の係数は共線で決まらず、そのままでは読めない）
     （市場と、業種の市場との差に分けるときは、結果を split_market に渡す）。
     weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）"""
     intercept: bool = True
@@ -178,17 +197,19 @@ class CrossSectionalRegression(Estimator):
             ok &= np.isfinite(W)
         T, N, K = Z.shape
         A, done = np.zeros((T, K, N)), np.zeros(T, bool)
+        collinear = 0
         for t in range(T):
-            A_t = _ols(Z[t, ok[t]], None if W is None else W[t, ok[t]])
+            A_t, c = _ols_rank(Z[t, ok[t]], None if W is None else W[t, ok[t]])
             if A_t is not None:
                 A[t][:, ok[t]], done[t] = A_t, True
+                collinear += c
         if not done.any():
-            raise ValueError("係数が決まる時点がありません（系列が足りないか、exposure が共線です。"
-                             "業種 dummy などがあるときは intercept=False にします）")
+            raise ValueError("回帰できる時点がありません（どの時点も、系列の数が exposure の張る次元以下です）")
+        _warn_collinear(collinear, "時点ごとの回帰で、exposure ")
         return CrossSection(index, names, factors, R, np.where(ok[:, :, None], Z, 0), A, ok, done)
 
     def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> CrossSectionalFit:
-        """係数が決まらない時点は返さない"""
+        """回帰できない時点（系列の数が、exposure の張る次元以下）は返さない"""
         cs = self.cross_section(y, exposure, weights)
         d = cs.done
         return CrossSectionalFit(coef=y._new(pd.DataFrame(cs.coef(cs.R)[d], index=cs.index[d], columns=cs.factors)),
@@ -202,7 +223,8 @@ def split_market(fit: CrossSectionalFit, y: Increment, exposure: Exposure, indus
     業種の係数 h_j を、市場 m = Σ_j c_j h_j / Σ_j c_j と、業種の市場との差 g_j = h_j − m に分ける（Σ_j c_j g_j = 0）。
     c_j は、その時点の回帰に使った系列のうち、業種 j の系列の cap の和（cap を渡さなければ系列の数。cap が NaN の系列は数えない）。
     cap は exposure と同じく期間の初めに分かっていた値（例：時価総額）。業種以外の係数と残差は変えない。
-    定数項と業種を両方入れ、Σ_j c_j g_j = 0 の制約で解いた回帰と同じ答えになる"""
+    定数項と業種を両方入れ、Σ_j c_j g_j = 0 の制約で解いた回帰と同じ答えになる。
+    その時点に系列が 1 つも無い業種は、g_j = 0"""
     industries = list(industries)
     coef, E = fit.coef.data, fit.resid.data
     if "const" in coef.columns:
@@ -212,7 +234,7 @@ def split_market(fit: CrossSectionalFit, y: Increment, exposure: Exposure, indus
         raise ValueError(f"industries {missing or industries} が fit の係数にありません（係数：{list(coef.columns)}）")
     used = E.notna().to_numpy()                                # その時点の回帰に使った系列
     _check_increment(y)
-    X, _ = _align(exposure, y)                                 # 回帰と同じ並べ方（fit には係数が決まらない時点が無い）
+    X, _ = _align(exposure, y)                                 # 回帰と同じ並べ方（fit には回帰できなかった時点が無い）
     D = X.reindex(E.index)[pd.MultiIndex.from_product([E.columns, industries])].to_numpy(float)
     D = D.reshape(*E.shape, len(industries))                   # t × a × j
     if not np.isfinite(D[used]).all():
@@ -231,6 +253,8 @@ def split_market(fit: CrossSectionalFit, y: Increment, exposure: Exposure, indus
     H = coef[industries].to_numpy()
     total = c.sum(axis=1)
     m = np.where(total > 0, (c * H).sum(axis=1) / np.where(total > 0, total, 1), np.nan)
+    present = np.einsum("ta,taj->tj", used.astype(float), np.nan_to_num(D)) > 0   # その時点に系列のある業種
+    g = np.where(present, H - m[:, None], 0.0)                 # 系列の無い業種は、市場との差も 0
     out = pd.concat([pd.DataFrame({"market": m}, index=coef.index), coef.drop(columns=industries),
-                     coef[industries].sub(m, axis=0)], axis=1)
+                     pd.DataFrame(g, index=coef.index, columns=industries)], axis=1)
     return CrossSectionalFit(coef=fit.coef._new(out), resid=fit.resid)
