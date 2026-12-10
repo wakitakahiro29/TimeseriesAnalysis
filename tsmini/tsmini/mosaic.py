@@ -108,7 +108,8 @@ class MosaicTest(Estimator):
     exposure_at：タイルの回帰に使う exposure と weights。"date"（既定）は各日の値で日ごとに回帰する
     （exposure の変化が十分遅ければ、並べ替えはほぼ正確）。"block_start" は block の初めの値を block の中で使う
     （残差がタイルの ε だけで決まるので、並べ替えは正確）。
-    block の途中で欠ける系列は、その block では使わない。
+    block の途中で欠ける系列は、その block では使わない。タイルの系列で exposure が全部 0 の説明変数は、そのタイルの回帰から外す。
+    regression に industries があっても、タイルの残差は定数項なしで業種だけの回帰で作る（残差は制約付きと同じ）。
     day_scale：その日の大きさ ŝ を計算する範囲。"tile"（既定）は、統計量に渡す前にタイルの中だけで ŝ_{g,t} を
     計算して割る（タイルの行は並べ替えでもまとまって動くので、実データと並べ替えで ŝ の意味が同じになる）。
     "all" は、統計量の中で全系列から ŝ_t を計算する（並べ替えた行列では別々の日の大きさが混ざる）"""
@@ -131,7 +132,9 @@ class MosaicTest(Estimator):
             raise ValueError(f"exposure_at は 'date' か 'block_start' です（{self.exposure_at!r} が渡されました）")
 
     def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> TestResult:
-        index, names, _, R, X, W = self.regression.inputs(y, exposure, weights)
+        index, names, _, R, X, W, _ = self.regression.inputs(y, exposure, weights)
+        if self.regression.industries:
+            X = X[:, :, 1:]                  # 業種で定数項が張れるので、残差は定数項なしの回帰と同じ（制約は要らない）
         group_seed, *perm_seeds = np.random.SeedSequence(self.seed).spawn(1 + self.n_perm)
         E, groups = self._residuals(R, X, W, np.random.default_rng(group_seed))
         if not np.isfinite(E).any():
@@ -163,7 +166,8 @@ class MosaicTest(Estimator):
                     u = s if self.exposure_at == "block_start" else t
                     if u == t or t == s:                                    # block_start なら block で 1 回だけ
                         Xg = X[u][members]
-                        A = _ols(Xg, None if W is None else W[u, members])
+                        Xg = Xg[:, (Xg != 0).any(axis=0)]                   # タイルに居ない業種などは残差に効かない
+                        A = _ols(Xg, None if W is None else W[u, members]) if Xg.shape[1] else np.zeros((0, len(members)))
                     if A is not None:
                         r = R[t, members]
                         E[t, members] = r - Xg @ (A @ r)                    # (I − X A) r

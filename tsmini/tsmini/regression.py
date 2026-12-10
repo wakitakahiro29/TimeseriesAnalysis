@@ -34,6 +34,15 @@ def _ols(X: np.ndarray, w: np.ndarray | None = None) -> np.ndarray | None:
     return (Vt.T / d) @ U.T / scale[:, None]
 
 
+def _constrained_ols(X: np.ndarray, w: np.ndarray | None, c: np.ndarray) -> np.ndarray | None:
+    """制約 c_k b_k = 0 の下で _ols と同じ A_kn を返す。b = Q h（Q の列は c に直交する）として h を回帰で決める"""
+    if not c.any():
+        return None
+    Q = np.linalg.svd(c[None, :])[2][1:].T                     # k × (k − 1)
+    H = _ols(X @ Q, w)
+    return None if H is None else Q @ H
+
+
 def _align(x: TS, y: Increment) -> tuple[pd.DataFrame, pd.DataFrame]:
     """x と y の行を並べる。同じ期間の値なら同じ時点どうし、x が予測なら realize に従う"""
     if x.period == y.period and x.freq == y.freq:
@@ -128,58 +137,92 @@ class CrossSectionalFit:
 @dataclass(frozen=True, repr=False)
 class CrossSectionalRegression(Estimator):
     """時点 t ごとに y_{a,t} = X_{ak,t-1} g_{k,t} + ε_{a,t}（exposure は期間の初めに分かっていたもの）
-    intercept = True なら定数項 "const" を足す。業種 dummy のように、足すと 1 になる exposure があるときは False にする。
-    weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）"""
+    intercept = True なら定数項 "const" を足す。
+    industries：業種 dummy の exposure の名前（各系列で足すと 1）。定数項と業種を両方入れ、
+    業種のファクターリターンの加重和が 0（Σ_j c_j g_j = 0）という制約で係数を決める。c_j は業種 j の系列の cap の和で、
+    cap を渡さなければ系列の数。残差は、定数項を入れずに業種だけで回帰したときと同じ。
+    weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）。
+    cap（t × a の TS）も同じく期間の初めの値（例：時価総額）"""
     intercept: bool = True
+    industries: tuple = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "industries", tuple(self.industries))
+        if self.industries and not self.intercept:
+            raise ValueError("industries を使うときは intercept=True にします（定数項と業種の両方を入れて、制約で決めます）")
 
     def design(self, X: pd.DataFrame, exposure: Exposure, names: list) -> tuple[np.ndarray, list]:
         """exposure と同じ columns の X（t × (a, k)）を、説明変数 X_tak（定数項を含む）とその名前にする"""
         factors = list(exposure.factors)
+        missing = [f for f in self.industries if f not in factors]
+        if missing:
+            raise ValueError(f"industries {missing} が exposure にありません（exposure：{factors}）")
         Z = X[pd.MultiIndex.from_product([names, factors])].to_numpy().reshape(len(X), len(names), len(factors))
         if self.intercept:
             Z = np.concatenate([np.ones((*Z.shape[:2], 1)), Z], axis=2)
             factors = ["const", *factors]
         return Z, factors
 
-    def inputs(self, y: Increment, exposure: Exposure, weights: TS | None = None):
-        """y、exposure、weights を並べる → (時点, 系列の名前, 説明変数の名前, R_ta, X_tak, W_ta か None)"""
+    def inputs(self, y: Increment, exposure: Exposure, weights: TS | None = None, cap: TS | None = None):
+        """y、exposure、weights、cap を並べる → (時点, 系列の名前, 説明変数の名前, R_ta, X_tak, W_ta か None, C_ta か None)"""
         _check_increment(y)
         if not isinstance(exposure, Exposure):
             raise TypeError(f"exposure は Exposure です（{type(exposure).__name__} が渡されました）")
+        if cap is not None and not self.industries:
+            raise ValueError("cap は industries を使うときだけ渡します")
         X, Y = _align(exposure, y)
         names = [a for a in y.names if a in exposure.names]
-        W = None
-        if weights is not None:
-            if not isinstance(weights, TS) or isinstance(weights, MatrixTS):
-                raise TypeError(f"weights は t × a の TS です（{type(weights).__name__} が渡されました）")
-            Wd, Yw = _align(weights, y)
-            t = Y.index.intersection(Yw.index)
-            X, Y, W = X.loc[t], Y.loc[t], Wd.loc[t].reindex(columns=names).to_numpy(float)
-            if (W < 0).any():
-                raise ValueError("weights は 0 以上です")
+        side = {}
+        for key, v in (("weights", weights), ("cap", cap)):
+            if v is None:
+                continue
+            if not isinstance(v, TS) or isinstance(v, MatrixTS):
+                raise TypeError(f"{key} は t × a の TS です（{type(v).__name__} が渡されました）")
+            side[key], Yv = _align(v, y)
+            Y = Y.loc[Y.index.intersection(Yv.index)]
+        X = X.loc[Y.index]
+        W, C = (side[k].loc[Y.index].reindex(columns=names).to_numpy(float) if k in side else None
+                for k in ("weights", "cap"))
+        for key, v in (("weights", W), ("cap", C)):
+            if v is not None and (v < 0).any():
+                raise ValueError(f"{key} は 0 以上です")
         Z, factors = self.design(X, exposure, names)
-        return Y.index, names, factors, Y[names].to_numpy(float), Z, W
+        if self.industries:
+            total = Z[:, :, [factors.index(f) for f in self.industries]].sum(axis=2)
+            if (np.abs(total[np.isfinite(total)] - 1) > 1e-8).any():
+                raise ValueError("industries の exposure は、各系列で足すと 1 です（どれか 1 つの業種に属する）")
+        return Y.index, names, factors, Y[names].to_numpy(float), Z, W, C
 
-    def cross_section(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> CrossSection:
-        """時点ごとの回帰を作る。y、exposure、weights が NaN の系列は、その時点の回帰から外す"""
-        index, names, factors, R, Z, W = self.inputs(y, exposure, weights)
+    def cross_section(self, y: Increment, exposure: Exposure, weights: TS | None = None,
+                      cap: TS | None = None) -> CrossSection:
+        """時点ごとの回帰を作る。y、exposure、weights、cap が NaN の系列は、その時点の回帰から外す"""
+        index, names, factors, R, Z, W, C = self.inputs(y, exposure, weights, cap)
         ok = np.isfinite(R) & np.isfinite(Z).all(axis=2)
-        if W is not None:
-            ok &= np.isfinite(W)
+        for v in (W, C):
+            if v is not None:
+                ok &= np.isfinite(v)
         T, N, K = Z.shape
+        ind = [factors.index(f) for f in self.industries]
         A, done = np.zeros((T, K, N)), np.zeros(T, bool)
         for t in range(T):
-            A_t = _ols(Z[t, ok[t]], None if W is None else W[t, ok[t]])
+            Z_t, w_t = Z[t, ok[t]], None if W is None else W[t, ok[t]]
+            if ind:
+                c = np.zeros(K)
+                c[ind] = (np.ones(len(Z_t)) if C is None else C[t, ok[t]]) @ Z_t[:, ind]
+                A_t = _constrained_ols(Z_t, w_t, c)
+            else:
+                A_t = _ols(Z_t, w_t)
             if A_t is not None:
                 A[t][:, ok[t]], done[t] = A_t, True
         if not done.any():
             raise ValueError("係数が決まる時点がありません（系列が足りないか、exposure が共線です。"
-                             "業種 dummy などがあるときは intercept=False にします）")
+                             "業種 dummy があるときは industries に業種の名前を渡します）")
         return CrossSection(index, names, factors, R, np.where(ok[:, :, None], Z, 0), A, ok, done)
 
-    def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> CrossSectionalFit:
+    def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None,
+            cap: TS | None = None) -> CrossSectionalFit:
         """係数が決まらない時点は返さない"""
-        cs = self.cross_section(y, exposure, weights)
+        cs = self.cross_section(y, exposure, weights, cap)
         d = cs.done
         return CrossSectionalFit(coef=y._new(pd.DataFrame(cs.coef(cs.R)[d], index=cs.index[d], columns=cs.factors)),
                                  resid=y._new(pd.DataFrame(cs.resid(cs.R)[d], index=cs.index[d], columns=cs.names)))

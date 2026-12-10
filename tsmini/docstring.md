@@ -754,14 +754,19 @@ resid: Increment                                           # t × a : 回帰に�
 
 ```text
 時点 t ごとに y_{a,t} = X_{ak,t-1} g_{k,t} + ε_{a,t}（exposure は期間の初めに分かっていたもの）
-intercept = True なら定数項 "const" を足す。業種 dummy のように、足すと 1 になる exposure があるときは False にする。
-weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）
+intercept = True なら定数項 "const" を足す。
+industries：業種 dummy の exposure の名前（各系列で足すと 1）。定数項と業種を両方入れ、
+業種のファクターリターンの加重和が 0（Σ_j c_j g_j = 0）という制約で係数を決める。c_j は業種 j の系列の cap の和で、
+cap を渡さなければ系列の数。残差は、定数項を入れずに業種だけで回帰したときと同じ。
+weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）。
+cap（t × a の TS）も同じく期間の初めの値（例：時価総額）
 ```
 
 フィールドと属性：
 
 ```python
 intercept: bool = True
+industries: tuple = ()
 ```
 
 #### `design(X: pd.DataFrame, exposure: Exposure, names: list) -> tuple[np.ndarray, list]`
@@ -770,19 +775,19 @@ intercept: bool = True
 exposure と同じ columns の X（t × (a, k)）を、説明変数 X_tak（定数項を含む）とその名前にする
 ```
 
-#### `inputs(y: Increment, exposure: Exposure, weights: TS | None = None)`
+#### `inputs(y: Increment, exposure: Exposure, weights: TS | None = None, cap: TS | None = None)`
 
 ```text
-y、exposure、weights を並べる → (時点, 系列の名前, 説明変数の名前, R_ta, X_tak, W_ta か None)
+y、exposure、weights、cap を並べる → (時点, 系列の名前, 説明変数の名前, R_ta, X_tak, W_ta か None, C_ta か None)
 ```
 
-#### `cross_section(y: Increment, exposure: Exposure, weights: TS | None = None) -> CrossSection`
+#### `cross_section(y: Increment, exposure: Exposure, weights: TS | None = None, cap: TS | None = None) -> CrossSection`
 
 ```text
-時点ごとの回帰を作る。y、exposure、weights が NaN の系列は、その時点の回帰から外す
+時点ごとの回帰を作る。y、exposure、weights、cap が NaN の系列は、その時点の回帰から外す
 ```
 
-#### `fit(y: Increment, exposure: Exposure, weights: TS | None = None) -> CrossSectionalFit`
+#### `fit(y: Increment, exposure: Exposure, weights: TS | None = None, cap: TS | None = None) -> CrossSectionalFit`
 
 ```text
 係数が決まらない時点は返さない
@@ -803,7 +808,7 @@ y、exposure、weights を並べる → (時点, 系列の名前, 説明変数�
 ```text
 F_ij = X_ik G_kl X_jl + δ_ij s_i²。fit(x, exposure=...) で使う
 G_kl：回帰で取り出したファクターリターンの共分散（factor で推定）、s_i：残差のボラティリティ（specific で推定）
-回帰に重みを付けるときは fit(x, exposure=..., weights=...)
+回帰に重みを付けるときは fit(x, exposure=..., weights=...)。業種の制約の重みは fit(..., cap=...)（CrossSectionalRegression）
 固有値調整は、factor=CovEstimator().eigen_adjust() のように、ファクターの共分散に付ける
 ```
 
@@ -902,7 +907,8 @@ block 日ごとに、系列をランダムに D = max(2, ⌈N / (group_size × K
 exposure_at：タイルの回帰に使う exposure と weights。"date"（既定）は各日の値で日ごとに回帰する
 （exposure の変化が十分遅ければ、並べ替えはほぼ正確）。"block_start" は block の初めの値を block の中で使う
 （残差がタイルの ε だけで決まるので、並べ替えは正確）。
-block の途中で欠ける系列は、その block では使わない。
+block の途中で欠ける系列は、その block では使わない。タイルの系列で exposure が全部 0 の説明変数は、そのタイルの回帰から外す。
+regression に industries があっても、タイルの残差は定数項なしで業種だけの回帰で作る（残差は制約付きと同じ）。
 day_scale：その日の大きさ ŝ を計算する範囲。"tile"（既定）は、統計量に渡す前にタイルの中だけで ŝ_{g,t} を
 計算して割る（タイルの行は並べ替えでもまとまって動くので、実データと並べ替えで ŝ の意味が同じになる）。
 "all" は、統計量の中で全系列から ŝ_t を計算する（並べ替えた行列では別々の日の大きさが混ざる）

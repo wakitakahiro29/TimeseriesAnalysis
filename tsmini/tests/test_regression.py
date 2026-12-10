@@ -95,7 +95,7 @@ def test_cross_sectional_regression_with_dummies(panel):
     d = frames["value"] * 0
     d.iloc[:, :4] = 1
     x = Exposure.from_frames({"A": d, "B": 1 - d})
-    with pytest.raises(ValueError, match="intercept=False"):
+    with pytest.raises(ValueError, match="industries"):
         CrossSectionalRegression().fit(ret, x)
     res = CrossSectionalRegression(intercept=False).fit(ret, x)
     assert np.allclose(res.coef.data["A"], ret.data.iloc[1:, :4].mean(axis=1))
@@ -143,3 +143,69 @@ def test_weights_must_be_nonnegative(panel):
         CrossSectionalRegression().fit(ret, Exposure.from_frames(frames), Dimensionless(w, period=(0, 1)))
     with pytest.raises(TypeError, match="weights"):
         CrossSectionalRegression().fit(ret, Exposure.from_frames(frames), w)
+
+
+@pytest.fixture
+def industry_panel():
+    """3 業種（系列が途中で業種を移る）と、業種でない exposure "value"。r に誤差がある"""
+    rng = np.random.default_rng(7)
+    T, N = 120, 12
+    idx = pd.bdate_range("2020-01-01", periods=T)
+    names = [f"c{a}" for a in range(N)]
+    ind = np.tile(np.arange(N) % 3, (T, 1))
+    ind[60:, 0] = 1                                            # 途中で業種を移る
+    dummies = {f"I{j}": pd.DataFrame((ind == j).astype(float), index=idx, columns=names) for j in range(3)}
+    value = pd.DataFrame(rng.standard_normal((T, N)), index=idx, columns=names)
+    x = Exposure.from_frames({"value": value, **dummies})
+    r = pd.DataFrame(rng.standard_normal((T, N)) * 0.01, index=idx, columns=names)
+    cap = pd.DataFrame(rng.uniform(1, 10, (T, N)), index=idx, columns=names)
+    return SimpleReturn(r), x, Dimensionless(cap, period=(0, 1))
+
+
+@pytest.mark.parametrize("use_cap", [False, True])
+def test_industry_constraint(industry_panel, use_cap):
+    """業種のファクターリターンの加重和が 0。係数は、制約付き最小 2 乗を KKT 方程式で解いたものと同じ。
+    残差は、定数項なしで業種だけで回帰したものと同じ"""
+    ret, x, cap = industry_panel
+    model = CrossSectionalRegression(industries=["I0", "I1", "I2"])
+    res = model.fit(ret, x, cap=cap if use_cap else None)
+    assert res.coef.names == ["const", "value", "I0", "I1", "I2"]
+    t = 80                                                     # r の行 t は、行 t − 1 の exposure と cap を使う
+    e = x.data.iloc[t - 1]
+    D = np.column_stack([e.xs(f"I{j}", level=1) for j in range(3)])
+    X = np.column_stack([np.ones(12), e.xs("value", level=1), D])
+    c_a = cap.data.iloc[t - 1].to_numpy() if use_cap else np.ones(12)
+    c = np.r_[0, 0, c_a @ D]
+    kkt = np.block([[2 * X.T @ X, c[:, None]], [c[None, :], np.zeros((1, 1))]])
+    b = np.linalg.solve(kkt, np.r_[2 * X.T @ ret.data.iloc[t].to_numpy(), 0])[:5]
+    assert np.allclose(res.coef.data.iloc[t - 1], b)
+    g = res.coef.data[["I0", "I1", "I2"]].to_numpy()
+    C = (cap.data.shift(1).to_numpy() if use_cap else np.ones((120, 12)))[1:]
+    w = np.stack([(C * (x.data.xs(f"I{j}", axis=1, level=1).shift(1).to_numpy()[1:])).sum(axis=1) for j in range(3)], 1)
+    assert np.allclose((w * g).sum(axis=1), 0, atol=1e-12)
+    plain = CrossSectionalRegression(intercept=False).fit(ret, x)
+    assert np.allclose(res.resid.data, plain.resid.data)
+
+
+def test_industry_constraint_with_weights(industry_panel):
+    """重みを付けても制約は保たれ、残差は定数項なしの重み付き回帰と同じ"""
+    ret, x, cap = industry_panel
+    w = Dimensionless(np.sqrt(cap.data), period=(0, 1))
+    res = CrossSectionalRegression(industries=("I0", "I1", "I2")).fit(ret, x, weights=w, cap=cap)
+    plain = CrossSectionalRegression(intercept=False).fit(ret, x, weights=w)
+    assert np.allclose(res.resid.data, plain.resid.data)
+
+
+def test_industry_constraint_errors(industry_panel):
+    ret, x, cap = industry_panel
+    with pytest.raises(ValueError, match="intercept=True"):
+        CrossSectionalRegression(intercept=False, industries=["I0"])
+    with pytest.raises(ValueError, match="exposure にありません"):
+        CrossSectionalRegression(industries=["I9"]).fit(ret, x)
+    with pytest.raises(ValueError, match="足すと 1"):
+        CrossSectionalRegression(industries=["I0", "I1"]).fit(ret, x)
+    with pytest.raises(ValueError, match="industries を使うときだけ"):
+        CrossSectionalRegression().fit(ret, x, cap=cap)
+    with pytest.raises(ValueError, match="cap は 0 以上"):
+        CrossSectionalRegression(industries=["I0", "I1", "I2"]).fit(ret, x, cap=Dimensionless(-cap.data, period=(0, 1)))
+    assert repr(CrossSectionalRegression(industries=["I0"])) == "CrossSectionalRegression(intercept=True, industries=('I0',))"
