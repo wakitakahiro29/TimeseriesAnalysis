@@ -26,7 +26,8 @@ module
   estimators   Estimator → RiskEstimator → {VolEstimator, CovEstimator, CorrEstimator}
   regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}, split_market
   factor       RiskEstimator → FactorCovEstimator（ファクターリスクモデル）
-  mosaic       MosaicTest（統計量 MMC, QMC, MaxEig, SparsePCAR2）と、検定の結果 TestResult
+  mosaic       MosaicTest（統計量 MMC, QMC, MaxEig, SparsePCAR2, VarianceRatio）、検定の結果 TestResult、
+               principal_directions
   explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
   plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag（matplotlib が必要）
   simulate     simulate_returns, simulate_changes, simulate_arma, simulate_garch, simulate_bekk,
@@ -42,7 +43,7 @@ from .explore import (acf, acf_null_var, cross_corr, cross_corr_null_var, qq, va
                       variance_ratio_null_var)
 from .factor import FactorCovEstimator
 from .matrix import Corr, Cov, Exposure, FactorCov, MatrixTS
-from .mosaic import MMC, QMC, MaxEig, MosaicTest, SparsePCAR2, TestResult
+from .mosaic import MMC, QMC, MaxEig, MosaicTest, SparsePCAR2, TestResult, VarianceRatio, principal_directions
 from .plot import plot_acf, plot_corr, plot_lead_lag, plot_qq, plot_variance_ratio
 from .regression import (CrossSection, CrossSectionalFit, CrossSectionalRegression, TimeSeriesFit,
                          TimeSeriesRegression, split_market)
@@ -57,7 +58,7 @@ __all__ = [
     "Vol", "MatrixTS", "Cov", "Corr", "Exposure", "FactorCov",
     "EWMA", "Estimator", "RiskEstimator", "VolEstimator", "CovEstimator", "CorrEstimator",
     "FactorCovEstimator",
-    "MosaicTest", "TestResult", "MMC", "QMC", "MaxEig", "SparsePCAR2",
+    "MosaicTest", "TestResult", "MMC", "QMC", "MaxEig", "SparsePCAR2", "VarianceRatio", "principal_directions",
     "TimeSeriesRegression", "TimeSeriesFit", "CrossSectionalRegression", "CrossSectionalFit", "CrossSection",
     "split_market",
     "standardize", "bias", "qlike", "qlike_loss",

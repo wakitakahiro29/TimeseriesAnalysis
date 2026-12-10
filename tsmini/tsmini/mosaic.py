@@ -103,6 +103,58 @@ class SparsePCAR2:
         return float(1 - (resid**2).sum() / ((Z - Z.mean(axis=0)) ** 2).sum())
 
 
+@dataclass(frozen=True, repr=False, eq=False)
+class VarianceRatio:
+    """決めた方向 v（系列の名前を index にした Series）の、残差のリスクの倍率 b²。
+    z_{at} = ε_{at} / (σ̂_a ŝ_t) として b² = Σ_t (Σ_a v_a z_{at})² / Σ_t Σ_a v_a² z_{at}²。
+    w_a ∝ v_a / σ̂_a の portfolio の残差の分散が、系列が独立なとき（個別リスクの和）の何倍か。独立なら 1 のまわり。
+    v は、検定する期間とは別の期間で決める（同じ期間の残差から選んだ方向は、ノイズだけでも b² が大きく出る）。
+    v に無い系列の重みは 0。行列（日 × 系列）を渡すときは、列の並びが v と同じ。
+    DataFrame や Increment を渡すと系列の名前で合わせ、MosaicTest では align で合わせる"""
+    direction: pd.Series
+
+    def __post_init__(self):
+        if not isinstance(self.direction, pd.Series) or not self.direction.index.is_unique:
+            raise ValueError("direction は、系列の名前を index にした（重複の無い）pd.Series です")
+
+    def __repr__(self) -> str:
+        return f"VarianceRatio(direction=<{len(self.direction)} 系列>)"
+
+    def align(self, names) -> VarianceRatio:
+        """系列の並びを names に合わせる（v に無い系列は 0）"""
+        v = self.direction.reindex(names).fillna(0.0)
+        if not (v != 0).any():
+            raise ValueError("direction の系列が、残差の系列に 1 つもありません")
+        return VarianceRatio(v)
+
+    def __call__(self, E) -> float:
+        if isinstance(E, TS):
+            E = E.data
+        if isinstance(E, pd.DataFrame):
+            return self.align(E.columns)(E.to_numpy(float))
+        v = self.direction.to_numpy(float)
+        if len(v) != E.shape[1]:
+            raise ValueError(f"direction の長さ {len(v)} が、系列の数 {E.shape[1]} と違います")
+        Z = np.nan_to_num(_normalized(E))
+        return float(((Z @ v) ** 2).sum() / ((Z**2) @ v**2).sum())
+
+
+def principal_directions(resid: Increment, n: int = 1) -> pd.DataFrame:
+    """残差 ε_{at} / (σ̂_a ŝ_t) の上位 n 本の主成分の方向 v（系列 × n。列は 1, …, n。各列 Σ_a v_a² = 1。
+    使わなかったマスは 0 として計算する）。符号は、絶対値の最大の要素が正になるようにそろえる。
+    別の期間の残差で VarianceRatio に渡して、その方向のリスクの倍率を測る。
+    方向にかかわる実質の系列の数は 1 / Σ_a v_a⁴。
+    方向を探す残差は、重みなしの回帰で作る（重み付きの回帰の残差には、exposure の方向に見かけの相関がある）"""
+    if n < 1:
+        raise ValueError(f"n は 1 以上です（{n}）")
+    E = resid.data
+    Z = np.nan_to_num(_normalized(E.to_numpy(float)))
+    _, _, Vt = np.linalg.svd(Z, full_matrices=False)
+    V = Vt[:n].T
+    V = V * np.sign(V[np.abs(V).argmax(axis=0), np.arange(V.shape[1])])
+    return pd.DataFrame(V, index=E.columns, columns=range(1, V.shape[1] + 1))
+
+
 # ============================================================
 # 検定
 # ============================================================
@@ -131,7 +183,8 @@ class MosaicTest(Estimator):
     block の途中で欠ける系列は、その block では使わない。タイルの系列で exposure が全部 0 の説明変数は、そのタイルの回帰から外す。
     day_scale：その日の大きさ ŝ を計算する範囲。"tile"（既定）は、統計量に渡す前にタイルの中だけで ŝ_{g,t} を
     計算して割る（タイルの行は並べ替えでもまとまって動くので、実データと並べ替えで ŝ の意味が同じになる）。
-    "all" は、統計量の中で全系列から ŝ_t を計算する（並べ替えた行列では別々の日の大きさが混ざる）"""
+    "all" は、統計量の中で全系列から ŝ_t を計算する（並べ替えた行列では別々の日の大きさが混ざる）。
+    statistic に align(names) があれば、それで系列の並びを合わせてから使う（VarianceRatio など）"""
     statistic: object = MMC()
     block: int = 10
     group_size: int = 5
@@ -152,16 +205,17 @@ class MosaicTest(Estimator):
 
     def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> TestResult:
         index, names, _, R, X, W = self.regression.inputs(y, exposure, weights)
+        statistic = self.statistic.align(names) if hasattr(self.statistic, "align") else self.statistic
         group_seed, *perm_seeds = np.random.SeedSequence(self.seed).spawn(1 + self.n_perm)
         E, groups = self._residuals(R, X, W, np.random.default_rng(group_seed))
         if not np.isfinite(E).any():
             raise ValueError("残差を計算できるタイルがありません（タイルの系列の数が、exposure の張る次元以下です）")
         Z = _tile_scaled(E, groups, self.block) if self.day_scale == "tile" else E
-        statistic = float(self.statistic(Z))
+        value = float(statistic(Z))
         chunks = np.array_split(np.arange(self.n_perm), min(self.n_perm, 4 * effective_n_jobs(self.n_jobs)))
         null = np.concatenate(Parallel(n_jobs=self.n_jobs)(
-            delayed(_null)(Z, groups, self.block, [perm_seeds[i] for i in c], self.statistic) for c in chunks))
-        return TestResult(statistic=statistic, null=null, pvalue=_pvalue(statistic, null),
+            delayed(_null)(Z, groups, self.block, [perm_seeds[i] for i in c], statistic) for c in chunks))
+        return TestResult(statistic=value, null=null, pvalue=_pvalue(value, null),
                           resid=y._new(pd.DataFrame(E, index=index, columns=names)))
 
     def _residuals(self, R: np.ndarray, X: np.ndarray, W, rng) -> tuple[np.ndarray, np.ndarray]:

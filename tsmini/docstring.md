@@ -18,7 +18,7 @@
 - [estimators](#estimators)：`CorrEstimator`、`CovEstimator`、`Estimator`、`RiskEstimator`、`VolEstimator`
 - [regression](#regression)：`CrossSection`、`CrossSectionalFit`、`CrossSectionalRegression`、`TimeSeriesFit`、`TimeSeriesRegression`、`split_market`
 - [factor](#factor)：`FactorCovEstimator`
-- [mosaic](#mosaic)：`MMC`、`QMC`、`MaxEig`、`MosaicTest`、`SparsePCAR2`、`TestResult`
+- [mosaic](#mosaic)：`MMC`、`QMC`、`MaxEig`、`MosaicTest`、`SparsePCAR2`、`TestResult`、`VarianceRatio`、`principal_directions`
 - [explore](#explore)：`acf`、`acf_null_var`、`cross_corr`、`cross_corr_null_var`、`qq`、`variance_ratio`、`variance_ratio_null_var`
 - [plot](#plot)：`plot_acf`、`plot_corr`、`plot_lead_lag`、`plot_qq`、`plot_variance_ratio`
 - [simulate](#simulate)：`regime_path`、`simulate_arma`、`simulate_bekk`、`simulate_changes`、`simulate_garch`、`simulate_returns`、`sv_path`
@@ -53,7 +53,8 @@ module
   estimators   Estimator → RiskEstimator → {VolEstimator, CovEstimator, CorrEstimator}
   regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}, split_market
   factor       RiskEstimator → FactorCovEstimator（ファクターリスクモデル）
-  mosaic       MosaicTest（統計量 MMC, QMC, MaxEig, SparsePCAR2）と、検定の結果 TestResult
+  mosaic       MosaicTest（統計量 MMC, QMC, MaxEig, SparsePCAR2, VarianceRatio）、検定の結果 TestResult、
+               principal_directions
   explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
   plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag（matplotlib が必要）
   simulate     simulate_returns, simulate_changes, simulate_arma, simulate_garch, simulate_bekk,
@@ -916,6 +917,45 @@ alpha: float = 1.0
 
 （docstring なし）
 
+### class `VarianceRatio`
+
+`@dataclass(frozen=True, repr=False, eq=False)`
+
+```text
+決めた方向 v（系列の名前を index にした Series）の、残差のリスクの倍率 b²。
+z_{at} = ε_{at} / (σ̂_a ŝ_t) として b² = Σ_t (Σ_a v_a z_{at})² / Σ_t Σ_a v_a² z_{at}²。
+w_a ∝ v_a / σ̂_a の portfolio の残差の分散が、系列が独立なとき（個別リスクの和）の何倍か。独立なら 1 のまわり。
+v は、検定する期間とは別の期間で決める（同じ期間の残差から選んだ方向は、ノイズだけでも b² が大きく出る）。
+v に無い系列の重みは 0。行列（日 × 系列）を渡すときは、列の並びが v と同じ。
+DataFrame や Increment を渡すと系列の名前で合わせ、MosaicTest では align で合わせる
+```
+
+フィールドと属性：
+
+```python
+direction: pd.Series
+```
+
+#### `align(names) -> VarianceRatio`
+
+```text
+系列の並びを names に合わせる（v に無い系列は 0）
+```
+
+#### `__call__(E) -> float`
+
+（docstring なし）
+
+### `principal_directions(resid: Increment, n: int = 1) -> pd.DataFrame`
+
+```text
+残差 ε_{at} / (σ̂_a ŝ_t) の上位 n 本の主成分の方向 v（系列 × n。列は 1, …, n。各列 Σ_a v_a² = 1。
+使わなかったマスは 0 として計算する）。符号は、絶対値の最大の要素が正になるようにそろえる。
+別の期間の残差で VarianceRatio に渡して、その方向のリスクの倍率を測る。
+方向にかかわる実質の系列の数は 1 / Σ_a v_a⁴。
+方向を探す残差は、重みなしの回帰で作る（重み付きの回帰の残差には、exposure の方向に見かけの相関がある）
+```
+
 ### class `TestResult`
 
 `@dataclass(frozen=True)`
@@ -946,7 +986,8 @@ exposure_at：タイルの回帰に使う exposure と weights。"date"（既定
 block の途中で欠ける系列は、その block では使わない。タイルの系列で exposure が全部 0 の説明変数は、そのタイルの回帰から外す。
 day_scale：その日の大きさ ŝ を計算する範囲。"tile"（既定）は、統計量に渡す前にタイルの中だけで ŝ_{g,t} を
 計算して割る（タイルの行は並べ替えでもまとまって動くので、実データと並べ替えで ŝ の意味が同じになる）。
-"all" は、統計量の中で全系列から ŝ_t を計算する（並べ替えた行列では別々の日の大きさが混ざる）
+"all" は、統計量の中で全系列から ŝ_t を計算する（並べ替えた行列では別々の日の大きさが混ざる）。
+statistic に align(names) があれば、それで系列の並びを合わせてから使う（VarianceRatio など）
 ```
 
 フィールドと属性：
