@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tsmini import (MMC, CrossSectionalRegression, Dimensionless, Exposure, MaxEig, MosaicTest, SimpleReturn,
+from tsmini import (MMC, QMC, CrossSectionalRegression, Dimensionless, Exposure, MaxEig, MosaicTest, SimpleReturn,
                     SparsePCAR2, month_ends, sv_path)
 
 
@@ -25,7 +25,7 @@ def panel(T=200, N=40, missing=0.0, seed=0, common_vol=False, drift=0.0):
     return r, Exposure.from_frames({"x": pd.DataFrame(X, index=idx, columns=names)})
 
 
-@pytest.mark.parametrize("statistic", [MMC(), MaxEig()])
+@pytest.mark.parametrize("statistic", [MMC(), QMC(), MaxEig()])
 def test_size_under_null(statistic):
     """H0 の下では、p ≤ 0.1 になる割合は 0.1（n_perm = 19 なら p は 1/20 刻み）"""
     p = np.array([MosaicTest(statistic=statistic, n_perm=19, seed=s).fit(*panel(seed=s)).pvalue for s in range(300)])
@@ -108,7 +108,27 @@ def test_statistics():
     assert SparsePCAR2()(rank1 + 0.1 * noise) > 0.6 > 0.2 > SparsePCAR2()(noise)   # ŝ_t で割ると、信号の小さい日はノイズになる
     with_nan = noise.copy()
     with_nan[:50, 0] = np.nan
-    assert np.isfinite([MMC()(with_nan), MaxEig()(with_nan), SparsePCAR2()(with_nan)]).all()
+    assert np.isfinite([MMC()(with_nan), QMC()(with_nan), MaxEig()(with_nan), SparsePCAR2()(with_nan)]).all()
+
+
+def test_qmc():
+    """系列ごとの最大の絶対相関の分位点。quantile = 1 なら最大、平均は MMC"""
+    from tsmini.mosaic import _max_corr
+    noise = np.random.default_rng(1).standard_normal((100, 30))
+    m = _max_corr(noise)
+    assert QMC(1.0)(noise) == pytest.approx(m.max()) and MMC()(noise) == pytest.approx(m.mean())
+    assert QMC(0.5)(noise) == pytest.approx(np.median(m)) and np.median(m) < QMC()(noise)
+    with pytest.raises(ValueError, match="quantile"):
+        QMC(0.0)
+
+
+def test_qmc_finds_a_small_cluster():
+    """60 系列のうち 3 つだけが、残差で強く連動する（共通の動きの分散が、個別の約 4 倍）"""
+    r, x = panel(N=60)
+    d = r.data.copy()
+    d.iloc[:, :3] += 0.02 * np.random.default_rng(5).standard_normal((len(d), 1))
+    res = MosaicTest(statistic=QMC(), n_perm=49).fit(SimpleReturn(d), x)
+    assert res.pvalue == 1 / 50
 
 
 def test_repr():

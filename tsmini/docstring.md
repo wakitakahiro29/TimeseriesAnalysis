@@ -18,7 +18,7 @@
 - [estimators](#estimators)：`CorrEstimator`、`CovEstimator`、`Estimator`、`RiskEstimator`、`VolEstimator`
 - [regression](#regression)：`CrossSection`、`CrossSectionalFit`、`CrossSectionalRegression`、`TimeSeriesFit`、`TimeSeriesRegression`、`split_market`
 - [factor](#factor)：`FactorCovEstimator`
-- [mosaic](#mosaic)：`MMC`、`MaxEig`、`MosaicTest`、`SparsePCAR2`、`TestResult`
+- [mosaic](#mosaic)：`MMC`、`QMC`、`MaxEig`、`MosaicTest`、`SparsePCAR2`、`TestResult`
 - [explore](#explore)：`acf`、`acf_null_var`、`cross_corr`、`cross_corr_null_var`、`qq`、`variance_ratio`、`variance_ratio_null_var`
 - [plot](#plot)：`plot_acf`、`plot_corr`、`plot_lead_lag`、`plot_qq`、`plot_variance_ratio`
 - [simulate](#simulate)：`regime_path`、`simulate_arma`、`simulate_bekk`、`simulate_changes`、`simulate_garch`、`simulate_returns`、`sv_path`
@@ -53,7 +53,7 @@ module
   estimators   Estimator → RiskEstimator → {VolEstimator, CovEstimator, CorrEstimator}
   regression   Estimator → {TimeSeriesRegression, CrossSectionalRegression}, split_market
   factor       RiskEstimator → FactorCovEstimator（ファクターリスクモデル）
-  mosaic       MosaicTest（統計量 MMC, MaxEig, SparsePCAR2）と、検定の結果 TestResult
+  mosaic       MosaicTest（統計量 MMC, QMC, MaxEig, SparsePCAR2）と、検定の結果 TestResult
   explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
   plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag（matplotlib が必要）
   simulate     simulate_returns, simulate_changes, simulate_arma, simulate_garch, simulate_bekk,
@@ -859,6 +859,26 @@ block × 系列のグループ（タイル）ごとに回帰し、タイルの�
 
 ```text
 ε / (σ̂_a ŝ_t) の、各系列とほかの系列との最大の絶対相関の平均（mean maximum correlation）
+```
+
+#### `__call__(E: np.ndarray) -> float`
+
+（docstring なし）
+
+### class `QMC`
+
+`@dataclass(frozen=True)`
+
+```text
+ε / (σ̂_a ŝ_t) の、各系列とほかの系列との最大の絶対相関の、quantile 分位点（quantile maximum correlation）。
+平均（MMC）では薄まる、少数の系列のかたまりに強い。系列の 1 − quantile より多くが、
+強く連動するかたまりに入っていると、統計量が大きくなる
+```
+
+フィールドと属性：
+
+```python
+quantile: float = 0.99
 ```
 
 #### `__call__(E: np.ndarray) -> float`

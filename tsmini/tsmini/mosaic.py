@@ -47,16 +47,36 @@ def _scaled(E: np.ndarray) -> np.ndarray:
     return np.nan_to_num(Z[np.isfinite(Z).any(axis=1)])
 
 
+def _max_corr(E: np.ndarray) -> np.ndarray:
+    """ε / (σ̂_a ŝ_t) の、各系列とほかの系列との最大の絶対相関（系列ごと）"""
+    Z = _scaled(E)
+    U = Z / np.linalg.norm(Z, axis=0)
+    C = np.abs(U.T @ U)
+    np.fill_diagonal(C, 0)
+    return C.max(axis=0)
+
+
 @dataclass(frozen=True)
 class MMC:
     """ε / (σ̂_a ŝ_t) の、各系列とほかの系列との最大の絶対相関の平均（mean maximum correlation）"""
 
     def __call__(self, E: np.ndarray) -> float:
-        Z = _scaled(E)
-        U = Z / np.linalg.norm(Z, axis=0)
-        C = np.abs(U.T @ U)
-        np.fill_diagonal(C, 0)
-        return float(C.max(axis=0).mean())
+        return float(_max_corr(E).mean())
+
+
+@dataclass(frozen=True)
+class QMC:
+    """ε / (σ̂_a ŝ_t) の、各系列とほかの系列との最大の絶対相関の、quantile 分位点（quantile maximum correlation）。
+    平均（MMC）では薄まる、少数の系列のかたまりに強い。系列の 1 − quantile より多くが、
+    強く連動するかたまりに入っていると、統計量が大きくなる"""
+    quantile: float = 0.99
+
+    def __post_init__(self):
+        if not 0 < self.quantile <= 1:
+            raise ValueError(f"quantile は 0 より大きく 1 以下です（{self.quantile}）")
+
+    def __call__(self, E: np.ndarray) -> float:
+        return float(np.quantile(_max_corr(E), self.quantile))
 
 
 @dataclass(frozen=True)
