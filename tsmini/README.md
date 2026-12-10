@@ -19,6 +19,8 @@ pip install -e "./tsmini[plot]"      # 図が要らなければ pip install -e .
 
 **レクチャーノート**：計算の考え方と式は [lecture_notes.pdf](../docs/lecture_notes.pdf) にまとめています。
 
+**データベースなどの表から入れるとき**：DataFrame の形、日付の意味の合わせ方、結果の出し方は 14 章にまとめています。
+
 **docstring の一覧**：公開しているクラスと関数の docstring は [docstring.md](docstring.md) にまとめています。docstring を変えたら、リポジトリの一番上で `.venv/bin/python tsmini/scripts/docstrings.py` を実行して作り直します（古いままだとテストが落ちます）。
 
 ## 1. すぐ使う
@@ -75,6 +77,7 @@ TS (abstract)                       data は1期あたり、年率化は time_po
 - 入力の data に欠損は無い前提です（前処理で埋めておきます。library は check しません）。例外はクロスセクション回帰で、系列の増減を NaN で表せます（10 章）。library が返す TS にも NaN の行はありません（推定できない最初の行は、返す前に落とします）。
 - 行は、日付の古い順に並べ替えて持ちます（新しい順の data を渡しても同じ結果になります）。
 - `apply(fn, cls=None)` は既定で `Dimensionless` を返します。型を保つときは `cls` を明示します。
+- 外の表からどの型をどう作るか、結果をどう表に戻すかは 14 章です。
 
 ## 4. 関数
 
@@ -294,3 +297,85 @@ MosaicTest().fit(ret, exposure, weights)   # 重み付きの回帰（10 章）
 - **業種 dummy**：`regression=CrossSectionalRegression(intercept=False)` で使えます。タイルの系列で exposure が全部 0 の説明変数（タイルに居ない業種など）は、そのタイルの回帰から外します。
 - **欠損**：block の途中で欠ける系列は、その block では使いません。
 - **再現性**：`seed` が同じなら、`n_jobs` を変えても結果は同じです。
+
+## 14. データの入れ方と出し方
+
+何をしたいか：データベースなどから読んだ表を tsmini の型にし、結果を表に戻します。
+
+### 共通の規則
+
+どの型も、中身は 1 つの `DataFrame` です。
+
+- **index**：時点の `DatetimeIndex`。各行は「その値が**分かった日**」です（期間の終わりの日ではありません。8 章）。日付が文字列や `datetime.date` なら `pd.to_datetime` で直します。同じ日付の行を重複させません。並びは自動で古い順になります。
+- **columns**：系列の名前（銘柄コード、ファクターの名前）。`Cov`、`Exposure` などの行列の量は、2 段の MultiIndex です（下の表）。
+- **名前の型をそろえる**：同じ銘柄を、ある表では `"7203"`、別の表では `7203` にしないでください。別の銘柄とみなされます。回帰では、`ret` にあって `exposure` に無い銘柄は、エラーにならずに外れます。
+- **値**：1 期あたりの小数です（1% は 0.01、日次 return なら日次のまま）。年率や % にしません。年率化は `annualized()` だけで行います。
+- **freq**：`"D"`、`"W"`、`"M"` か、1 年の期数（例：`365`）。年率化にだけ使います。
+- **期間は行で数える**：`period` の (a, b) は、自分の index の行の数です。`SimpleReturn` の行 t は「1 つ前の行から t まで」の return です。表に無い日（休日など）があってもかまいませんが、各行の return は、必ず index の 1 つ前の日からのものにします。
+- **欠損**：`VolEstimator`、`CovEstimator` などに渡す系列には、NaN を入れません（前処理で埋めるか、系列を選びます）。クロスセクション回帰、`FactorCovEstimator`、`MosaicTest` では、NaN は「その日はその銘柄が居ない」という意味です（上場前・廃止後など）。
+
+### 表から型を作る
+
+縦長の表（1 行が 日付 × 銘柄）から作るときの対応です。
+
+| 量 | 縦長の表の列 | 作り方 | 型と period |
+|---|---|---|---|
+| 銘柄の return | date, asset, ret | `pivot(index="date", columns="asset", values="ret")` | `SimpleReturn`、(-1, 0) |
+| 金利などの変化幅 | date, series, change | 同上 | `Change`、(-1, 0) |
+| 外のファクターの return（時系列回帰の説明変数） | date, factor, ret | 同上（列がファクター） | `SimpleReturn`、(-1, 0) |
+| 数値の exposure（value、size など） | date, asset, value, size, … | ファクターごとに pivot して `Exposure.from_frames({"value": df, ...})` | `Exposure`、(0, 1) |
+| 業種 | date, asset, industry | `pd.get_dummies` で業種ごとの 0/1 にして、上の dict に足す | `Exposure`、(0, 1) |
+| 回帰の重み・時価総額 | date, asset, mcap | pivot | `Dimensionless(df, period=(0, 1))` |
+| 保有 | date, asset, weight | pivot | `Position`、(0, 1) |
+
+```python
+import numpy as np, pandas as pd
+from tsmini import *
+
+long["date"] = pd.to_datetime(long["date"])            # long：date, asset, ret, mcap, value, industry の縦長の表
+wide = lambda col: long.pivot(index="date", columns="asset", values=col)     # t × a
+
+ret = SimpleReturn(wide("ret"))
+dummies = pd.get_dummies(long.set_index(["date", "asset"])["industry"], dtype=float)
+industry = {k: dummies[k].unstack("asset") for k in dummies.columns}         # {業種: t × a の 0/1}
+exposure = Exposure.from_frames({"value": wide("value"), **industry})        # t × (a, k)
+cap = Dimensionless(wide("mcap"), period=(0, 1))
+weights = Dimensionless(np.sqrt(wide("mcap")), period=(0, 1))
+
+res = CrossSectionalRegression(intercept=False).fit(ret, exposure, weights)  # 業種 dummy があるので定数項なし
+res = split_market(res, ret, exposure, list(industry), cap)                  # "market"、"value"、業種
+model = FactorCovEstimator(factor=CovEstimator(vol=EWMA(60), corr=EWMA(120)), specific=VolEstimator(vol=EWMA(60)),
+                           regression=CrossSectionalRegression(intercept=False)).fit(ret, exposure=exposure, weights=weights)
+```
+
+- **`Exposure.from_frames`**：`{ファクター: t × a の DataFrame}` を受け取り、columns を (a, k)（名前は `"a"`、`"k"`）の全組にします。表に無い組は NaN になります。業種の 0/1 も、ファクターの 1 つとして同じ dict に入れます。
+- **業種**：どれが業種かは `Exposure` も回帰も区別しません。区別が要るのは `split_market` に名前を渡すときだけです（10 章）。業種 dummy を入れたら、回帰は `intercept=False` にします。
+
+### 日付の意味を合わせる
+
+**自分で `shift` しないでください。**表の日付が何を意味するかを `period` で伝えれば、並べ方は library が決めます。
+
+- **exposure、重み、時価総額**：既定は「行 d の値は d に分かり、次の期間 (d, d の次の行] の return を説明する」（period (0, 1)）です。d の終値で計算した値を d の日付で保存している表なら、そのまま渡します。
+- **表が「d の return に使う値」を d の日付で保存しているとき**（d の前の日に分かった値）：`Exposure.from_frames(frames, period=(-1, 0))` のように渡します。return と同じ行に並びます。`Dimensionless(df, period=(-1, 0))` も同じです。
+- **月次の exposure**：月末の行だけの表でかまいません。次の月末の行が来るまで、その値を使います。
+- **公表が遅れる return**：period で遅れを表します（例：2 期遅れなら (-3, -2)。8 章）。
+
+### 結果を表に戻す
+
+| 結果 | 型 | index | columns | 行 t の中身 |
+|---|---|---|---|---|
+| `res.coef` | ret と同じ（`SimpleReturn` など） | 日付 | ファクター k | 期間 (前の行, t] のファクター return |
+| `res.resid` | 同上 | 日付 | 銘柄 a | 個別 return。回帰に使わなかった銘柄は NaN |
+| `Vol`（`VolEstimator`） | `Vol` | 日付 | 銘柄 a | 次の期間の σ（1 期あたり。`annualized()` で年率） |
+| `Cov`（`CovEstimator`） | `Cov` | 日付 | (i, j)、名前は `"i"`、`"j"` | 次の期間の F_ij（1 期あたり） |
+| `FactorCov`（`FactorCovEstimator`） | `FactorCov` | 日付 | (a, k)、k は `0 … K−1` と `"specific"` | L_ak と s_a（12 章） |
+
+```python
+coef = res.coef.data.rename_axis(index="date", columns="factor").stack().rename("coef").reset_index()
+resid = res.resid.data.rename_axis(index="date", columns="asset").stack().dropna().rename("resid").reset_index()
+G = CovEstimator(vol=EWMA(60), corr=EWMA(120)).fit(res.coef)                 # ファクターの共分散
+cov = G.data.rename_axis(index="date").stack(["i", "j"]).rename("cov").reset_index()   # date, i, j, cov
+```
+
+- **`FactorCov` の列 k はファクターの名前ではありません**：X G X' を L L' に畳み込んで持っています（L = X v √λ、G = v diag(λ) v'）。ファクターの名前付きで保存したいときは、ファクターの return（`res.coef`）、その共分散 G（上の `cov`）、exposure を別々に保存します。銘柄の分散は `model.variances()`（t × a）、N × N の行列は `model.to_cov([date])` で取れます。
+- **最初の行**：推定に使える data が無い最初の時点は、結果に含みません。どの結果も、index が入力と同じとは限りません。
