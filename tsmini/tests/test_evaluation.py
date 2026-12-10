@@ -4,7 +4,7 @@ import pytest
 
 from conftest import frame
 from tsmini import (EWMA, CovEstimator, Dimensionless, Vol, VolEstimator, apply_vra, bias,
-                    qlike, realize, regime_path,
+                    qlike, qlike_loss, realize, regime_path,
                     simulate_returns, standardize)
 
 
@@ -59,3 +59,27 @@ def test_vra_improves_qlike_under_regime_shift():
     v = VolEstimator(vol=EWMA(126)).fit(r)
     assert isinstance(apply_vra(v, r), Vol)
     assert qlike(apply_vra(v, r, halflife=21), r).mean() < qlike(v, r).mean()
+
+
+def test_qlike_skips_zero_returns():
+    """return がちょうど 0 の時点は、ln 0 で無限大になるので使わない"""
+    ret = simulate_returns(T=600, N=2, seed=1)
+    vol = VolEstimator(vol=EWMA(20)).fit(ret)
+    r = ret.data.copy()
+    r.iloc[300, 0] = 0.0
+    q = qlike(vol, type(ret)(r))
+    assert np.isfinite(q).all()
+    assert np.isnan(qlike_loss(vol, type(ret)(r)).data.loc[r.index[300], "r0"])
+
+
+def test_vra_uses_latest_kappa_for_forecast_dates_outside_x():
+    """予測の時点が x に無くても、その時点で分かっている最新の κ² を使い、NaN の行を作らない"""
+    ret = simulate_returns(T=600, N=2, seed=1)
+    vol = VolEstimator(vol=EWMA(20)).fit(ret)
+    gap = type(ret)(ret.data.drop(ret.data.index[300]))       # x に無い日がある（予測にはある）
+    out = apply_vra(vol, gap)
+    assert out.data.notna().all().all() and len(out.data) == len(vol.data) - 1
+    k2 = out.data / vol.data.loc[out.data.index]
+    assert np.allclose(k2.loc[ret.data.index[300]], k2.loc[ret.data.index[299]])
+    with pytest.raises(ValueError, match="並べられる"):
+        apply_vra(Vol(vol.data.set_axis(vol.data.index + pd.Timedelta(hours=12))), ret)

@@ -77,6 +77,11 @@ class TimeSeriesRegression(Estimator):
         if isinstance(factors, MatrixTS):
             raise TypeError(f"factors は t × k の TS です（{type(factors).__name__} が渡されました）")
         F, Y = (pd.DataFrame(index=y.data.index), y.data) if factors is None else _align(factors, y)
+        for name, d in (("y", Y), ("factors", F)):
+            if d.isna().to_numpy().any():
+                bad = d.columns[d.isna().any()].tolist()
+                raise ValueError(f"{name} に NaN があります（{bad[:5]}）。時系列回帰は NaN を扱わないので、"
+                                 "系列を選ぶか期間を切って（between）から渡します")
         X = np.column_stack([np.ones(len(F)), F.to_numpy()])
         A = _ols(X)
         if A is None:
@@ -148,7 +153,11 @@ class CrossSectionalRegression(Estimator):
         if not isinstance(exposure, Exposure):
             raise TypeError(f"exposure は Exposure です（{type(exposure).__name__} が渡されました）")
         X, Y = _align(exposure, y)
-        names = [a for a in y.names if a in exposure.names]
+        known = set(exposure.names)
+        names = [a for a in y.names if a in known]
+        if not names:
+            raise ValueError(f"y と exposure に共通の系列がありません（y：{y.names[:3]}…、exposure：{exposure.names[:3]}…）。"
+                             "名前の型（文字列と数）も確かめます")
         W = None
         if weights is not None:
             if not isinstance(weights, TS) or isinstance(weights, MatrixTS):

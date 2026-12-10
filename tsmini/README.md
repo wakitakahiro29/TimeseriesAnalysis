@@ -74,6 +74,7 @@ TS (abstract)                       data は1期あたり、年率化は time_po
 ```
 
 - `Increment` の data は、0 のまわりで揺れる量にしてください（推定は平均を 0 とみなします）。平均が無視できないときは `EWMA(..., demean=True, unbiased=True)` を使います（5 章）。
+- index は重複の無い日付（`DatetimeIndex`）です。文字列の日付や同じ日付の重複はエラーにします（並べ方が黙って狂うため）。
 - 入力の data に欠損は無い前提です（前処理で埋めておきます。library は check しません）。例外はクロスセクション回帰で、系列の増減を NaN で表せます（10 章）。library が返す TS にも NaN の行はありません（推定できない最初の行は、返す前に落とします）。
 - 行は、日付の古い順に並べ替えて持ちます（新しい順の data を渡しても同じ結果になります）。
 - `apply(fn, cls=None)` は既定で `Dimensionless` を返します。型を保つときは `cls` を明示します。
@@ -86,9 +87,9 @@ TS (abstract)                       data は1期あたり、年率化は time_po
 | timeline | `asof(src, target, strict)` | 位置の配列 | target の各時点で、src の最新の行の位置（無ければ −1） |
 | timeline | `realize(forecast, realized, f_period=(0, 1), r_period=(-1, 0))` | `(DataFrame, DataFrame)` | 実現の各行（期間 (s, e]）に、分かった日が s 以前で最新の予測を並べる。予測の期間が (s, e] を含まなければ捨てる（8 章） |
 | timeline | `month_ends(index)`、`periods_per_year(freq)` | | 各月の最後の時点、1年あたりの期数 P |
-| evaluation | `standardize(forecast, x, w=None)` | `Dimensionless` | z_t = r_t / √(L σ²)（L は実現の期間の長さ、9 章）。`w` を渡すと portfolio（`Cov` だけ） |
+| evaluation | `standardize(forecast, x, w=None)` | `Dimensionless` | z_t = r_t / √(L σ²)（L は実現の期間の長さ、9 章）。`w` を渡すと portfolio（`Cov` と `FactorCov`） |
 | evaluation | `bias(forecast, x, w=None, window=252)` | `Dimensionless` | rolling の √⟨z²⟩_c |
-| evaluation | `qlike(forecast, x, w=None)` | `Series` | (1/T) Σ_t (z_t² − ln z_t²) |
+| evaluation | `qlike(forecast, x, w=None)` | `Series` | (1/T) Σ_t (z_t² − ln z_t²)。z_t = 0（return がちょうど 0）の時点は使わない（ln 0 が無限大になるため） |
 | evaluation | `qlike_loss(forecast, x, w=None)` | `Dimensionless` | 時点ごとの loss L_t（rolling で見るなら `.apply(lambda d: d.rolling(252).mean())`） |
 | adjust | `apply_vra(forecast, x, halflife=42)` | 入力と同じ型 | 分散を κ_t² = EWMA(B_t²) 倍する（`Vol` にも `Cov` にも使える） |
 | adjust | `apply_eigen_adjust(cov, x, estimator, on="cov", dates=None, n_obs=None, n_sim=200, a=1.4, seed=0)` | 入力と同じ型 | 固有値ごとの bias を、`estimator` で推定し直す simulation で測って補正（7 章）。`dates` を渡すと、その時点だけを補正し、その時点だけを返す |
@@ -99,6 +100,8 @@ TS (abstract)                       data は1期あたり、年率化は time_po
 | simulate | `simulate_bekk(A=0.25, B=0.95, truth=False)` | `SimpleReturn` | BEKK。`truth=True` で真の `Cov` も返す |
 
 `forecast` には `Vol` か `Cov` か `FactorCov` を渡します。ほかの型は `TypeError` になります。
+
+保有 `w` は、`{名前: 保有}` の dict か Series、予測の系列と同じ順の長さ N の配列、または `Position`（時点ごとの保有）で渡します。予測に無い系列を保有していればエラーです（黙って捨てると、リスクを小さく見積もるため）。
 
 ## 5. Estimator
 
@@ -175,6 +178,7 @@ class RollingVolEstimator(RiskEstimator):
 - **並べ方**（`realize`）：実現の各行（期間 (s, e]）に、次の 2 つを満たす予測を並べます。
   1. 分かった日が s 以前のもののうち、最新のもの
   2. その予測の期間が (s, e] を含むもの（期間が終わった古い予測は使い回さない）
+- **最後の予測**：予測の期間の終わりが index の外にあるときは、index の外の 1 期を、予測の index の最も長い間隔とみなします（日次なら連休の分、月次なら 31 日）。予測が終わった後の実現に、最後の予測を何年も使い回さないためです。予測が 1 行だけなら、限りなく先まで使います。
 - **引き継ぎ**：`between`、`apply`、`scaled`、`corr`、補正は period をそのまま引き継ぎます。
 - **作り方**：`SimpleReturn(df, "D", period=(-3, -2))` のように、constructor で渡します。省略すると型の default です。
 
@@ -308,11 +312,11 @@ MosaicTest().fit(ret, exposure, weights)   # 重み付きの回帰（10 章）
 
 - **index**：時点の `DatetimeIndex`。各行は「その値が**分かった日**」です（期間の終わりの日ではありません。8 章）。日付が文字列や `datetime.date` なら `pd.to_datetime` で直します。同じ日付の行を重複させません。並びは自動で古い順になります。
 - **columns**：系列の名前（銘柄コード、ファクターの名前）。`Cov`、`Exposure` などの行列の量は、2 段の MultiIndex です（下の表）。
-- **名前の型をそろえる**：同じ銘柄を、ある表では `"7203"`、別の表では `7203` にしないでください。別の銘柄とみなされます。回帰では、`ret` にあって `exposure` に無い銘柄は、エラーにならずに外れます。
+- **名前の型をそろえる**：同じ銘柄を、ある表では `"7203"`、別の表では `7203` にしないでください。別の銘柄とみなされます。回帰では、`ret` にあって `exposure` に無い銘柄は、エラーにならずに外れます（共通の銘柄が 1 つも無ければエラー）。保有に、予測に無い銘柄があればエラーです。
 - **値**：1 期あたりの小数です（1% は 0.01、日次 return なら日次のまま）。年率や % にしません。年率化は `annualized()` だけで行います。
 - **freq**：`"D"`、`"W"`、`"M"` か、1 年の期数（例：`365`）。年率化にだけ使います。
 - **期間は行で数える**：`period` の (a, b) は、自分の index の行の数です。`SimpleReturn` の行 t は「1 つ前の行から t まで」の return です。表に無い日（休日など）があってもかまいませんが、各行の return は、必ず index の 1 つ前の日からのものにします。
-- **欠損**：`VolEstimator`、`CovEstimator` などに渡す系列には、NaN を入れません（前処理で埋めるか、系列を選びます）。クロスセクション回帰、`FactorCovEstimator`、`MosaicTest` では、NaN は「その日はその銘柄が居ない」という意味です（上場前・廃止後など）。
+- **欠損**：`VolEstimator`、`CovEstimator` などに渡す系列には、NaN を入れません（前処理で埋めるか、系列を選びます）。`TimeSeriesRegression` は NaN があるとエラーです。クロスセクション回帰、`FactorCovEstimator`、`MosaicTest` では、NaN は「その日はその銘柄が居ない」という意味です（上場前・廃止後など）。
 
 ### 表から型を作る
 
@@ -356,8 +360,8 @@ model = FactorCovEstimator(factor=CovEstimator(vol=EWMA(60), corr=EWMA(120)), sp
 **自分で `shift` しないでください。**表の日付が何を意味するかを `period` で伝えれば、並べ方は library が決めます。
 
 - **exposure、重み、時価総額**：既定は「行 d の値は d に分かり、次の期間 (d, d の次の行] の return を説明する」（period (0, 1)）です。d の終値で計算した値を d の日付で保存している表なら、そのまま渡します。
-- **表が「d の return に使う値」を d の日付で保存しているとき**（d の前の日に分かった値）：`Exposure.from_frames(frames, period=(-1, 0))` のように渡します。return と同じ行に並びます。`Dimensionless(df, period=(-1, 0))` も同じです。
-- **月次の exposure**：月末の行だけの表でかまいません。次の月末の行が来るまで、その値を使います。
+- **表が「d の return に使う値」を d の日付で保存しているとき**（d の前の日に分かった値）：`Exposure.from_frames(frames, period=(-1, 0))` のように渡します。return と同じ行に並びます。`Dimensionless(df, period=(-1, 0))` も同じです。library は、この値を「d に分かった」とみなします（実際より 1 日遅い。先の情報は使わない側）。そのため `FactorCovEstimator` の時点 t の予測には、d = t の行（t の前の日に分かった値）を使います。
+- **月次の exposure**：月末の行だけの表でかまいません。次の月末の行が来るまで、その値を使います。最後の月末の値は、最も長い間隔（31 日）の間だけ使います（8 章）。
 - **公表が遅れる return**：period で遅れを表します（例：2 期遅れなら (-3, -2)。8 章）。
 
 ### 結果を表に戻す

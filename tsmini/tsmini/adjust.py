@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from .evaluation import Forecast, standardize
+from .timeline import asof
 from .matrix import Corr, Cov, MatrixTS
 from .series import Change, Increment
 
@@ -56,7 +57,9 @@ def apply_eigen_adjust(cov: Cov | Corr, x: Increment, estimator, on: str = "cov"
     if isinstance(cov, Corr):
         on = "corr"
     idx = cov.data.index
-    dates = idx if dates is None else idx.intersection(pd.Index(dates))
+    dates = idx if dates is None else idx.intersection(pd.to_datetime(pd.Index(dates)))
+    if len(dates) == 0:
+        raise ValueError("dates に、予測のある時点がありません")
     T_max = n_obs or int((x.data.index <= dates[-1]).sum())
     Z = np.random.default_rng(seed).standard_normal((n_sim, T_max, len(cov.names)))   # 全時点で共通の乱数
     mats = {}
@@ -82,6 +85,11 @@ def apply_vra(forecast: Forecast, x: Increment, halflife: float = 42) -> Forecas
     """行 t: 分散を κ_t² 倍する,  κ_t² = EWMA_{s≤t} B_s²,  B_t² = (1/N) Σ_a z_{a,t}²（Vol にも Cov にも使える）"""
     z = standardize(forecast, x).data                          # 行 t: f_{a,t} / σ_{a,t|t-1}
     B2 = (z**2).mean(axis=1)                                   # B_t²
-    kappa2 = B2.ewm(halflife=halflife).mean().reindex(forecast.data.index)
+    if B2.empty:
+        raise ValueError("予測と x を並べられる時点がありません（予測の期間が、x の期間を含みません）")
+    kappa2 = B2.ewm(halflife=halflife).mean()
+    idx = forecast.data.index
+    pos = asof(kappa2.index, idx, strict=False)               # 予測の時点 t で分かっている最新の κ²
+    k2 = pd.Series(np.where(pos >= 0, kappa2.to_numpy()[np.clip(pos, 0, None)], np.nan), index=idx).dropna()
     # κ² は、比べられる z が 1 つ以上ある時点から決まる（最初の予測の行には z がまだ無い）
-    return forecast.between(kappa2.first_valid_index(), None).scaled(kappa2.dropna())
+    return forecast._new(forecast.data.loc[k2.index]).scaled(k2)

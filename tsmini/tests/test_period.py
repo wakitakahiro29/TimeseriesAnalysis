@@ -86,3 +86,33 @@ def test_position_is_used_asof_in_portfolio_evaluation(ret):
     z_pos, z_fix = standardize(c, ret, pos), standardize(c, ret, fixed)
     t = z_pos.data.index
     assert np.allclose(z_pos.data.to_numpy(), z_fix.data.loc[t].to_numpy())
+
+
+def test_last_forecast_is_not_reused_forever():
+    """予測が終わった後の実現には、最後の予測を何年も使い回さない（index の外の 1 期は、最も長い間隔とみなす）"""
+    ret = simulate_returns(T=1500, N=2, seed=2)
+    vol = VolEstimator(vol=EWMA(20)).fit(ret)
+    old = vol.between(None, ret.data.index[300])
+    z = standardize(old, ret)
+    assert z.data.index[-1] == ret.data.index[301]            # 最後の予測は、次の 1 期にだけ使う
+    monthly = Dimensionless(frame(np.arange(3.0)).iloc[[0, 1, 2]].set_axis(pd.to_datetime(["2020-01-31", "2020-02-28", "2020-03-31"])),
+                            period=(0, 1))
+    daily = SimpleReturn(frame(np.ones(60), start="2020-02-03"))
+    lagged, _ = realize(monthly.data, daily.data, monthly.period, daily.period)
+    assert lagged.index[-1] == pd.Timestamp("2020-04-24")      # 3 月末の値は、最も長い間隔（31 日）の間だけ使う
+    assert realize(monthly.data.iloc[:0], daily.data)[0].empty
+
+
+def test_weights_must_match_forecast_names():
+    """保有は dict、Series、名前と同じ順の配列で渡せる。予測に無い系列を保有していればエラー"""
+    ret = simulate_returns(T=600, N=3, seed=1)
+    cov = CovEstimator(vol=EWMA(20), corr=EWMA(60)).fit(ret)
+    by_name = qlike(cov, ret, {n: 1 / 3 for n in ret.names})
+    assert np.allclose(qlike(cov, ret, np.full(3, 1 / 3)), by_name)
+    assert np.allclose(qlike(cov, ret, pd.Series(1 / 3, index=ret.names)), by_name)
+    with pytest.raises(ValueError, match="予測に無い系列"):
+        qlike(cov, ret, {"r0": 0.5, "other": 0.5})
+    with pytest.raises(ValueError, match="長さ 3"):
+        qlike(cov, ret, np.full(4, 0.25))
+    with pytest.raises(ValueError, match="予測に無い系列"):
+        qlike(cov, ret, Position(pd.DataFrame(0.5, index=ret.data.index, columns=["r0", "other"])))

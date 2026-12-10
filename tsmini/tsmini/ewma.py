@@ -18,6 +18,7 @@ class EWMA:
     demean = True なら、Γ^(Δ)_ij から m_i m_j を引く（m は同じ重みの平均 Σ_{s≤t} w_{t−s} f_s）。
     unbiased = True なら（demean のときだけ）、F を 1 / (1 − Σ_s w_s²) 倍する（w は和が 1 の重み）。
     f が独立なら Γ^(0) は不偏になる。lag の項にも同じ倍率をかける（こちらは近似）。
+    Σ_s w_s² は、その系列（共分散なら系列の組）の、それまでの NaN でない data の数で決める（途中から始まる系列のため）。
     行 t は時点 t までの data だけを使う。推定できない最初の行（warm-up）は返さない。"""
     halflife: float
     nw_lags: int = 0
@@ -35,10 +36,11 @@ class EWMA:
         with np.errstate(divide="ignore", invalid="ignore"):
             return np.where(n > 1, 1 / (1 - s2 / s1**2), np.nan)
 
-    def _unbias(self, F: pd.DataFrame) -> pd.DataFrame:
+    def _unbias(self, F: pd.DataFrame, n: pd.DataFrame) -> pd.DataFrame:
+        """n：F と同じ形の、それまでの data の数"""
         if not self.unbiased:
             return F
-        return F.mul(self._correction(np.arange(1, len(F) + 1)), axis=0)
+        return F * self._correction(n.to_numpy())
 
     def _mean(self, X: pd.DataFrame) -> pd.DataFrame:
         return X.ewm(halflife=self.halflife, min_periods=int(self.halflife)).mean()
@@ -53,7 +55,7 @@ class EWMA:
         var = self._mean(f * f) - mm
         for d in range(1, self.nw_lags + 1):
             var = var + self._nw(d) * 2 * (self._mean(f * f.shift(d)) - mm)
-        return self._unbias(var).dropna(how="all")                           # warm-up の行は返さない
+        return self._unbias(var, f.notna().cumsum()).dropna(how="all")      # warm-up の行は返さない
 
     def vol(self, x: Increment) -> Vol:
         return Vol(np.sqrt(self.var(x)), x.freq)
@@ -78,7 +80,10 @@ class EWMA:
             G = gamma(f.shift(d))
             G_T = G.set_axis(cols.swaplevel(), axis=1)[cols]   # Γ^(Δ)_ji
             F = F + self._nw(d) * (G + G_T)
-        return Cov(self._unbias(F).dropna(how="all"), x.freq)                # warm-up の行は返さない
+        ok, N = f.notna().to_numpy(), len(x.names)
+        both = ok[:, np.repeat(np.arange(N), N)] & ok[:, np.tile(np.arange(N), N)]   # 列 (i, j) の順
+        n = pd.DataFrame(np.cumsum(both, axis=0), index=f.index, columns=cols)
+        return Cov(self._unbias(F, n).dropna(how="all"), x.freq)             # warm-up の行は返さない
 
     # ---- simulation 用：多数の path の「最後の行」だけをまとめて計算する ----
     def _weights(self, T: int) -> np.ndarray:
@@ -88,7 +93,7 @@ class EWMA:
     def last_cov(self, R: np.ndarray) -> np.ndarray:
         """R: (path, 時点, 系列) → 各 path の最後の行の F_ij（cov(x) の最後の行と同じ値）"""
         S, T, N = R.shape
-        if T < int(self.halflife):
+        if T - self.nw_lags < int(self.halflife):                   # cov(x) で lag の項がまだ NaN の長さ
             return np.full((S, N, N), np.nan)
         w = self._weights(T)
         mm = 0

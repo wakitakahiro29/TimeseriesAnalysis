@@ -33,6 +33,12 @@ class TS(ABC):
         if not isinstance(data, pd.DataFrame):
             raise TypeError(f"data は DataFrame か Series です（{type(data).__name__}）")
         periods_per_year(freq)                                 # freq を check
+        if not isinstance(data.index, pd.DatetimeIndex):
+            raise TypeError(f"index は日付（DatetimeIndex）です（{type(data.index).__name__}）。"
+                            "文字列や datetime.date の日付は pd.to_datetime で直します")
+        if data.index.has_duplicates:
+            dup = data.index[data.index.duplicated()].unique()
+            raise ValueError(f"同じ日付の行が重複しています（{len(dup)} 個。最初：{dup[0]}）")
         a, b = self.default_period if period is None else period
         if int(a) != a or int(b) != b or a > b:
             raise ValueError(f"period は a ≤ b の整数の組 (a, b) です（{period!r}）")

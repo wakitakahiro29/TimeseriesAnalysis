@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from conftest import frame
@@ -71,3 +72,12 @@ def test_apply_with_explicit_cls_keeps_type():
 def test_between_keeps_type():
     r = SimpleReturn(frame(np.zeros(10)))
     assert type(r.between(r.data.index[2], r.data.index[5])) is SimpleReturn
+
+
+def test_index_must_be_unique_dates():
+    """文字列の日付や、同じ日付の重複は、並べ方が黙って狂うのでエラー"""
+    df = frame([0.01, 0.02, 0.03])
+    with pytest.raises(TypeError, match="pd.to_datetime"):
+        SimpleReturn(df.set_axis(df.index.strftime("%Y-%m-%d")))
+    with pytest.raises(ValueError, match="重複"):
+        SimpleReturn(pd.concat([df, df.iloc[[1]]]))

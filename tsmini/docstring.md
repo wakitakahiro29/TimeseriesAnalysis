@@ -95,7 +95,9 @@ strict=True: s < t（t より前の情報だけ）, strict=False: s ≤ t
 実現の行 k（期間 (s_r, e_r]）には、次の 2 つを満たす予測を並べる：
   1. 分かった日 t_f ≤ s_r の中で、最新のもの
   2. その予測の期間 (s_f, e_f] が、(s_r, e_r] を含む（s_f ≤ s_r、e_r ≤ e_f）
-満たす予測が無い行は捨てる。最後の予測の期間の終わりは、index の外なら限りなく先とみなす。
+満たす予測が無い行は捨てる。予測の期間の終わりが index の外にあるとき（最後のほうの予測）は、
+index の外の 1 期を、予測の index の最も長い間隔とみなす（予測が 1 行だけなら限りなく先）。
+古い予測を、その先の実現に何年も使い回さないため。
 ```
 
 ### `month_ends(index: pd.Index) -> pd.Index`
@@ -441,6 +443,7 @@ F_ij = Γ^(0)_ij + Σ_{Δ=1}^{D} (1 − Δ/(D+1)) (Γ^(Δ)_ij + Γ^(Δ)_ji)   �
 demean = True なら、Γ^(Δ)_ij から m_i m_j を引く（m は同じ重みの平均 Σ_{s≤t} w_{t−s} f_s）。
 unbiased = True なら（demean のときだけ）、F を 1 / (1 − Σ_s w_s²) 倍する（w は和が 1 の重み）。
 f が独立なら Γ^(0) は不偏になる。lag の項にも同じ倍率をかける（こちらは近似）。
+Σ_s w_s² は、その系列（共分散なら系列の組）の、それまでの NaN でない data の数で決める（途中から始まる系列のため）。
 行 t は時点 t までの data だけを使う。推定できない最初の行（warm-up）は返さない。
 ```
 
@@ -508,13 +511,14 @@ w=None なら系列ごとの z_{a,t}、w を渡すと portfolio の z_t
 ### `qlike_loss(forecast: Forecast, x: Increment, w=None) -> Dimensionless`
 
 ```text
-行 t: L_t = z_t^2 − ln z_t^2（時点ごとの loss）
+行 t: L_t = z_t^2 − ln z_t^2（時点ごとの loss）。
+z_t = 0（return がちょうど 0）の時点は NaN にして使わない（ln 0 で無限大になるため。どの予測でも同じ時点を外す）
 ```
 
 ### `qlike(forecast: Forecast, x: Increment, w=None) -> pd.Series`
 
 ```text
-Q = (1/T) Σ_t (z_t^2 − ln z_t^2) 。小さいほど良い（正しい予測で約 2.27）
+Q = (1/T) Σ_t (z_t^2 − ln z_t^2) 。小さいほど良い（正しい予測で約 2.27）。z_t = 0 の時点は使わない
 ```
 
 ## adjust

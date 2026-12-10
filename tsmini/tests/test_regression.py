@@ -206,3 +206,18 @@ def test_split_market_errors(industry_panel):
         split_market(fit, ret, x, ["I0", "I1", "I2"], Dimensionless(-cap.data, period=(0, 1)))
     with pytest.raises(TypeError, match="cap"):
         split_market(fit, ret, x, ["I0", "I1", "I2"], cap.data)
+
+
+def test_time_series_regression_rejects_nan():
+    y = frame(np.random.default_rng(0).standard_normal((100, 2)))
+    y.iloc[5, 0] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        TimeSeriesRegression().fit(Change(y))
+
+
+def test_cross_section_needs_common_names(panel):
+    """名前の型が違う（文字列と数）と共通の系列が無い。共線のエラーではなく、そのことを伝える"""
+    ret, frames, _ = panel
+    x = Exposure.from_frames({k: v.set_axis(range(8), axis=1) for k, v in frames.items()})
+    with pytest.raises(ValueError, match="共通の系列"):
+        CrossSectionalRegression().fit(ret, x)

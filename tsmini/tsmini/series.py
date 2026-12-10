@@ -68,12 +68,26 @@ class Vol(TS):
 # ============================================================
 
 def weights_frame(w, names: list, index: pd.Index) -> pd.DataFrame:
-    """index × names の保有 w_{a,t}（Position なら as-of、固定 weight なら全行同じ）"""
+    """index × names の保有 w_{a,t}（Position なら as-of、固定 weight なら全行同じ）。
+    w は Position、{名前: 保有} の dict か Series、または names と同じ順の長さ N の配列。
+    予測に無い系列を保有していればエラー（黙って捨てると、リスクを小さく見積もるため）"""
     if isinstance(w, Position):
-        W = w.data.reindex(columns=names)
-        pos = asof(W.index, index, strict=False)
-        out = W.iloc[np.clip(pos, 0, None)].set_axis(index)
-        out[pos < 0] = np.nan
-        return out
-    row = pd.Series(w).reindex(names).fillna(0).to_numpy()
-    return pd.DataFrame(np.tile(row, (len(index), 1)), index=index, columns=names)
+        W = w.data
+    elif isinstance(w, (dict, pd.Series)):
+        W = pd.Series(w).to_frame().T
+    else:
+        row = np.asarray(w, dtype=float)
+        if row.shape != (len(names),):
+            raise ValueError(f"保有の配列は長さ {len(names)}（予測の系列の数）です（shape {row.shape}）。"
+                             "名前で渡すときは dict か Series にします")
+        W = pd.DataFrame([row], columns=names)
+    extra = [a for a in W.columns if a not in set(names) and W[a].fillna(0).ne(0).any()]
+    if extra:
+        raise ValueError(f"予測に無い系列を保有しています：{extra[:5]}（名前の型も確かめます）")
+    W = W.reindex(columns=names)
+    if not isinstance(w, Position):
+        return pd.DataFrame(np.tile(W.fillna(0).to_numpy(), (len(index), 1)), index=index, columns=names)
+    pos = asof(W.index, index, strict=False)
+    out = W.iloc[np.clip(pos, 0, None)].set_axis(index)
+    out[pos < 0] = np.nan
+    return out

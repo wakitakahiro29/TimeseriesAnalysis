@@ -55,11 +55,13 @@ def bias(forecast: Forecast, x: Increment, w=None, window: int = 252) -> Dimensi
 
 
 def qlike_loss(forecast: Forecast, x: Increment, w=None) -> Dimensionless:
-    """行 t: L_t = z_t^2 − ln z_t^2（時点ごとの loss）"""
+    """行 t: L_t = z_t^2 − ln z_t^2（時点ごとの loss）。
+    z_t = 0（return がちょうど 0）の時点は NaN にして使わない（ln 0 で無限大になるため。どの予測でも同じ時点を外す）"""
     z2 = standardize(forecast, x, w).data ** 2
+    z2 = z2.where(z2 > 0)
     return Dimensionless(z2 - np.log(z2), x.freq, x.period)
 
 
 def qlike(forecast: Forecast, x: Increment, w=None) -> pd.Series:
-    """Q = (1/T) Σ_t (z_t^2 − ln z_t^2) 。小さいほど良い（正しい予測で約 2.27）"""
+    """Q = (1/T) Σ_t (z_t^2 − ln z_t^2) 。小さいほど良い（正しい予測で約 2.27）。z_t = 0 の時点は使わない"""
     return qlike_loss(forecast, x, w).data.mean()

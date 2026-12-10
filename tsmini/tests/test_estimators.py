@@ -171,3 +171,30 @@ def test_ewma_unbiased():
                        EWMA(10, demean=True, unbiased=True).var(x).iloc[-1, :3])
     with pytest.raises(ValueError, match="demean"):
         EWMA(10, unbiased=True)
+
+
+def test_unbiased_ewma_counts_each_series_own_data():
+    """途中から始まる系列の不偏補正は、その系列の data の数で決める（その系列だけで推定したのと同じ）"""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.standard_normal((800, 3)) * 0.01, index=pd.bdate_range("2010-01-01", periods=800),
+                      columns=["z", "a", "b"])
+    df.iloc[:500, 2] = np.nan
+    e = EWMA(20, demean=True, unbiased=True)
+    late = e.var(Change(df.iloc[500:]))["b"]
+    assert np.allclose(e.var(Change(df))["b"].dropna(), late)
+    assert np.allclose(e.cov(Change(df)).data[("b", "b")].dropna(), late)
+    assert np.allclose(e.cov(Change(df)).data[("z", "z")].dropna(), e.var(Change(df))["z"].dropna())
+
+
+def test_last_cov_is_nan_while_lag_terms_are_warming_up():
+    """lag の項の data が halflife に足りない長さでは、cov(x) と同じく NaN"""
+    e = EWMA(10, nw_lags=5)
+    R = np.random.default_rng(0).standard_normal((1, 12, 2))
+    assert len(e.cov(Change(pd.DataFrame(R[0], index=pd.bdate_range("2010-01-01", periods=12)))).data) == 0
+    assert np.isnan(e.last_cov(R)).all()
+
+
+def test_eigen_adjust_rejects_dates_without_forecast(ret):
+    cov = CovEstimator(vol=EWMA(20), corr=EWMA(60)).fit(ret)
+    with pytest.raises(ValueError, match="dates"):
+        apply_eigen_adjust(cov, ret, CovEstimator(vol=EWMA(20), corr=EWMA(60)), dates=["1990-01-01"], n_sim=5)
