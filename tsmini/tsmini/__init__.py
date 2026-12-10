@@ -19,7 +19,7 @@ module
   core         TS, Dimensionless
   series       Position, Increment → {Change, SimpleReturn}, Vol, horizon_sum
   matrix       MatrixTS → {Cov, Corr, Exposure, FactorCov}
-  ewma         EWMA(halflife, nw_lags)
+  ewma         EWMA(halflife, nw_lags, demean, unbiased)
   evaluation   standardize, bias, qlike, qlike_loss
   adjust       apply_vra, apply_eigen_adjust
   estimators   Estimator → RiskEstimator → {VolEstimator, CovEstimator, CorrEstimator}

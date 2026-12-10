@@ -19,6 +19,8 @@ pip install -e "./tsmini[plot]"      # 図が要らなければ pip install -e .
 
 **レクチャーノート**：計算の考え方と式は [lecture_notes.pdf](../docs/lecture_notes.pdf) にまとめています。
 
+**docstring の一覧**：公開しているクラスと関数の docstring は [docstring.md](docstring.md) にまとめています。docstring を変えたら、リポジトリの一番上で `.venv/bin/python tsmini/scripts/docstrings.py` を実行して作り直します（古いままだとテストが落ちます）。
+
 ## 1. すぐ使う
 
 ```python
