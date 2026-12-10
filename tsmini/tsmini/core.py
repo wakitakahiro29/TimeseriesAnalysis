@@ -16,9 +16,11 @@ class TS(ABC):
     """index: 時点 t（その行の値が分かった日）の時系列。子 class は time_power を必ず宣言する。
 
     period = (a, b)：行 t の値が、どの期間 (t + a, t + b] の値か（期の数。t からのずれ）。
-    ・b ≤ 0：期間が分かった日より前に終わっている → 実現（例：return は (-1, 0)）
-    ・a ≥ 0：期間が分かった日より後に始まる → 予測（例：Vol は (0, 1)）
-    省略すると型ごとの default_period を使う。
+    ・b ≤ 0：期間が分かった日より前に終わっている → 実現（例：return の default (-1, 0)）
+    ・a ≥ 0：期間が分かった日より後に始まる → 予測（例：Vol の default (0, 1)）
+    型は量の種類（return、ボラティリティ、共分散など）だけを表し、予測か実現かは period で決める。
+    省略すると型ごとの default_period（その型でよく使う方）を使う。実現のボラティリティや return の予測も、
+    period を渡せば同じ型に入れられる。
 
     immutable：data と freq は作ったあと変えられない。
     ・constructor に渡した DataFrame をあとで書き換えても、TS の中身は変わらない

@@ -32,6 +32,7 @@ design の原則
   1. 単位：data は常に「1期あたり」で持つ。年率化は time_power に従い annualized() の1か所だけ。
   2. 時点：index の t は「その行の値が分かった日」。どの期間の値かは period (a, b) で別に持つ
      （期間 (t + a, t + b]。実現の return は (-1, 0)、1期先の予測は (0, 1)）。
+     型は量の種類だけを表し、予測か実現かは period で決める（型の default はよく使う方）。
      予測と実現を並べるのは timeline.realize だけ（予測の t ≤ 実現の期間の初め、かつ予測の期間が含む）。
      自分で shift しない。
   3. 継承は「量の種類」の1本の線だけ。多重継承・interface class は使わない。
@@ -120,9 +121,11 @@ base class TS と、どの型にも共通の道具。
 index: 時点 t（その行の値が分かった日）の時系列。子 class は time_power を必ず宣言する。
 
 period = (a, b)：行 t の値が、どの期間 (t + a, t + b] の値か（期の数。t からのずれ）。
-・b ≤ 0：期間が分かった日より前に終わっている → 実現（例：return は (-1, 0)）
-・a ≥ 0：期間が分かった日より後に始まる → 予測（例：Vol は (0, 1)）
-省略すると型ごとの default_period を使う。
+・b ≤ 0：期間が分かった日より前に終わっている → 実現（例：return の default (-1, 0)）
+・a ≥ 0：期間が分かった日より後に始まる → 予測（例：Vol の default (0, 1)）
+型は量の種類（return、ボラティリティ、共分散など）だけを表し、予測か実現かは period で決める。
+省略すると型ごとの default_period（その型でよく使う方）を使う。実現のボラティリティや return の予測も、
+period を渡せば同じ型に入れられる。
 
 immutable：data と freq は作ったあと変えられない。
 ・constructor に渡した DataFrame をあとで書き換えても、TS の中身は変わらない
@@ -220,7 +223,7 @@ default_period = (0, 1)
 ### class `Increment`（TS を継承）
 
 ```text
-行 t: 期間 (t-1, t] の変化（return、金利の変化幅など）。time_power = 1
+行 t: 期間 (t + a, t + b] の変化（return、金利の変化幅など）。default の (-1, 0) は実現 (t-1, t]。time_power = 1
 0 のまわりで揺れる量であること（推定は平均を 0 とみなす）。欠損は無い前提（前処理で埋めておく）。
 ```
 
@@ -234,13 +237,13 @@ default_period = (-1, 0)
 ### class `Change`（Increment を継承）
 
 ```text
-行 t: 変化幅 Δy_t（金利、spread など）
+行 t: 変化幅 Δy（金利、spread など）
 ```
 
 ### class `SimpleReturn`（Increment を継承）
 
 ```text
-行 t: return r_t
+行 t: return r
 ```
 
 ### `horizon_sum(x: Increment, h: int) -> Increment`
@@ -253,7 +256,7 @@ SimpleReturn は単純に足す（複利との差は無視する）
 ### class `Vol`（TS を継承）
 
 ```text
-行 t: σ_{a,t+1|t}。time_power = 1/2
+行 t: 期間 (t + a, t + b] の σ_a（1 期あたり）。default の (0, 1) は予測 σ_{a,t+1|t}。time_power = 1/2
 ```
 
 フィールドと属性：
@@ -266,7 +269,7 @@ default_period = (0, 1)
 #### `variances() -> pd.DataFrame`
 
 ```text
-t × a : σ²_{a,t+1|t}
+t × a : σ²_a
 ```
 
 #### `scaled(k2: pd.Series) -> 'Vol'`
@@ -311,7 +314,7 @@ default_period = (0, 1)
 ### class `Corr`（MatrixTS を継承）
 
 ```text
-columns: (i, j)。行 t: C_{ij,t+1|t}
+columns: (i, j)。行 t: 期間 (t + a, t + b] の C_ij。default の (0, 1) は予測 C_{ij,t+1|t}
 ```
 
 フィールドと属性：
@@ -323,7 +326,7 @@ time_power = 0
 ### class `Cov`（MatrixTS を継承）
 
 ```text
-columns: (i, j)。行 t: F_{ij,t+1|t}（1期あたり）
+columns: (i, j)。行 t: 期間 (t + a, t + b] の F_ij（1期あたり）。default の (0, 1) は予測 F_{ij,t+1|t}
 ```
 
 フィールドと属性：
@@ -341,7 +344,7 @@ F_ij = σ_i C_ij σ_j （i, j について和はとらない）
 #### `variances() -> pd.DataFrame`
 
 ```text
-t × i : F_{ii,t+1|t}
+t × i : F_ii
 ```
 
 #### `scaled(k2: pd.Series) -> 'Cov'`
@@ -353,7 +356,7 @@ t × i : F_{ii,t+1|t}
 #### `portfolio_var(w) -> pd.Series`
 
 ```text
-行 t: σ²_{P,t+1|t} = w_{i,t} w_{j,t} F_{ij,t+1|t}
+行 t: σ²_P = w_{i,t} w_{j,t} F_ij（行 t の保有と行 t の F）
 ```
 
 #### `corr() -> Corr`
@@ -390,7 +393,7 @@ time_power = 0
 ### class `FactorCov`（MatrixTS を継承）
 
 ```text
-ファクターモデルの共分散 F_ij = Σ_k L_ik L_jk + δ_ij s_i²（1期あたり）。
+ファクターモデルの共分散 F_ij = Σ_k L_ik L_jk + δ_ij s_i²（1期あたり。期間は period、default (0, 1) は予測）。
 columns: (a, k)。行 t: L_ak（ファクターの分）と、最後の列に s_a（"specific"、系列固有の分）。
 N × N の行列を持たないので、系列が多くても使える。行列が要るときは to_cov()
 ```
@@ -404,7 +407,7 @@ time_power = 0.5
 #### `variances() -> pd.DataFrame`
 
 ```text
-t × a : F_{aa,t+1|t}
+t × a : F_aa
 ```
 
 #### `scaled(k2: pd.Series) -> 'FactorCov'`
@@ -416,7 +419,7 @@ t × a : F_{aa,t+1|t}
 #### `portfolio_var(w) -> pd.Series`
 
 ```text
-行 t: σ²_{P,t+1|t}。推定できない系列（NaN）は、保有が 0 なら無視する
+行 t: σ²_P = w_{i,t} w_{j,t} F_ij。推定できない系列（NaN）は、保有が 0 なら無視する
 ```
 
 #### `to_cov(dates=None) -> Cov`

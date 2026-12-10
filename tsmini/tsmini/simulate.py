@@ -111,7 +111,8 @@ def _with_truth(r: np.ndarray, H: np.ndarray, truth: bool, freq, start, names):
     if not truth:
         return ret
     cols = pd.MultiIndex.from_product([ret.names, ret.names], names=["i", "j"])
-    return ret, Cov(pd.DataFrame(H[BURN:].reshape(len(ret.data), -1), index=ret.data.index, columns=cols), freq)
+    return ret, Cov(pd.DataFrame(H[BURN:].reshape(len(ret.data), -1), index=ret.data.index, columns=cols), freq,
+                    period=(0, 1))
 
 
 def simulate_arma(T: int = 1000, N: int = 3, ar=(0.5,), ma=(), vol=0.20, corr=0.3,

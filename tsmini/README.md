@@ -49,7 +49,7 @@ v.annualized()
 ## 2. 設計の原則
 
 1. **単位**：data は常に「1期あたり」で持ちます。年率化は、型が宣言する `time_power` p に従って `annualized()`（data × P^p）の 1 か所だけで行います。
-2. **時点**：index の t は「その行の値が分かった日」です。どの期間の値かは、別に `period = (a, b)` で持ちます（期間は (t + a, t + b]、a と b は自分の index の上の期の数）。予測と実現を並べるずらしは `timeline` の `realize` だけが行います。**自分で `shift` しないでください。**（8 章）
+2. **時点**：index の t は「その行の値が分かった日」です。どの期間の値かは、別に `period = (a, b)` で持ちます（期間は (t + a, t + b]、a と b は自分の index の上の期の数）。予測か実現かも period で決まります。型は量の種類（return、ボラティリティ、共分散など）だけを表し、予測か実現かは表しません。予測と実現を並べるずらしは `timeline` の `realize` だけが行います。**自分で `shift` しないでください。**（8 章）
 3. **継承は量の種類の 1 本の線だけ**：多重継承も interface class も使いません（`test_single_inheritance_only` で確かめています）。
 4. **計算は外の関数**：型は「どんな値か」だけを持ちます。計算は外の純粋な関数に置き、使える型は関数の先頭で check します。method にするのは、その型の形に固有のもの（`Cov.variances()`、`Cov.portfolio_var()`）だけです。
 5. **設定と結果を分ける**：`Estimator` は設定だけを持ち、`fit` が結果を返します。補正の手順（`steps`）を持つのは `RiskEstimator` です。補正はすべて `fn(forecast, x, **kw) -> 同じ型` の関数です。
@@ -61,18 +61,19 @@ v.annualized()
 TS (abstract)                       data は1期あたり、年率化は time_power
                          p          period（default）
 ├── Position             p = 0      (0, 1)    保有 w_{a,t}（時点 t で決めて (t, t+1] に持つ）
-├── Increment            p = 1      (-1, 0)   期間の変化
+├── Increment            p = 1      (-1, 0)   期間の変化（default は実現）
 │   ├── Change                      変化幅（金利、spread など）
 │   └── SimpleReturn                return
-├── Vol                  p = 1/2    (0, 1)    σ_{a,t+1|t}。variances(), scaled()
+├── Vol                  p = 1/2    (0, 1)    σ_a（default は 1 期先の予測）。variances(), scaled()
 ├── MatrixTS (abstract)             (0, 1)    各時点に行列（columns は (i, j) の組）
-│   ├── Cov              p = 1      F_{ij,t+1|t}。variances(), scaled(), portfolio_var(), corr()
+│   ├── Cov              p = 1      F_ij（default は 1 期先の予測）。variances(), scaled(), portfolio_var(), corr()
 │   ├── Corr             p = 0
 │   ├── Exposure         p = 0      X_{ak,t}（系列 a × ファクター k）。from_frames(), factors
 │   └── FactorCov        p = 1/2    ファクターモデルの共分散。variances(), scaled(), portfolio_var(), to_cov()
 └── Dimensionless        p = 0      (0, 0)    z、qlike など（評価の結果は実現と同じ period）
 ```
 
+- **予測か実現かは period**：表の period は、型の default（よく使う方）です。予測か実現かは型ではなく period が決めるので、ほかの period を渡せば同じ型に入れられます。例：実現のボラティリティは `Vol(df, period=(-1, 0))`、return の予測は `SimpleReturn(df, period=(0, 1))`。予測と実現を区別するのは、`qlike` などの評価（`forecast` は a ≥ 0、`x` は b ≤ 0）と、`realize` の並べ方だけです。estimator の結果（`VolEstimator().fit(ret)` など）は予測なので、period (0, horizon) で返します。
 - `Increment` の data は、0 のまわりで揺れる量にしてください（推定は平均を 0 とみなします）。平均が無視できないときは `EWMA(..., demean=True, unbiased=True)` を使います（5 章）。
 - index は重複の無い日付（`DatetimeIndex`）です。文字列の日付や同じ日付の重複はエラーにします（並べ方が黙って狂うため）。
 - 入力の data に欠損は無い前提です（前処理で埋めておきます。library は check しません）。例外はクロスセクション回帰で、系列の増減を NaN で表せます（10 章）。library が返す TS にも NaN の行はありません（推定できない最初の行は、返す前に落とします）。

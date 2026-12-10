@@ -58,12 +58,12 @@ class MatrixTS(TS):
 
 
 class Corr(MatrixTS):
-    """columns: (i, j)。行 t: C_{ij,t+1|t}"""
+    """columns: (i, j)。行 t: 期間 (t + a, t + b] の C_ij。default の (0, 1) は予測 C_{ij,t+1|t}"""
     time_power = 0
 
 
 class Cov(MatrixTS):
-    """columns: (i, j)。行 t: F_{ij,t+1|t}（1期あたり）"""
+    """columns: (i, j)。行 t: 期間 (t + a, t + b] の F_ij（1期あたり）。default の (0, 1) は予測 F_{ij,t+1|t}"""
     time_power = 1
 
     @classmethod
@@ -75,7 +75,7 @@ class Cov(MatrixTS):
         return cls(C * s_i * s_j, corr.freq, corr.period)
 
     def variances(self) -> pd.DataFrame:
-        """t × i : F_{ii,t+1|t}"""
+        """t × i : F_ii"""
         var = self._data[[(i, i) for i in self.names]]
         var.columns = self.names
         return var
@@ -85,7 +85,7 @@ class Cov(MatrixTS):
         return self._new(self._data.mul(k2, axis=0))
 
     def portfolio_var(self, w) -> pd.Series:
-        """行 t: σ²_{P,t+1|t} = w_{i,t} w_{j,t} F_{ij,t+1|t}"""
+        """行 t: σ²_P = w_{i,t} w_{j,t} F_ij（行 t の保有と行 t の F）"""
         wi, wj = self._pair(weights_frame(w, self.names, self._data.index))
         F = self._data.to_numpy()
         var = (F * wi * wj).sum(axis=1)                        # warm-up の行は NaN のまま
@@ -116,7 +116,7 @@ class Exposure(MatrixTS):
 
 
 class FactorCov(MatrixTS):
-    """ファクターモデルの共分散 F_ij = Σ_k L_ik L_jk + δ_ij s_i²（1期あたり）。
+    """ファクターモデルの共分散 F_ij = Σ_k L_ik L_jk + δ_ij s_i²（1期あたり。期間は period、default (0, 1) は予測）。
     columns: (a, k)。行 t: L_ak（ファクターの分）と、最後の列に s_a（"specific"、系列固有の分）。
     N × N の行列を持たないので、系列が多くても使える。行列が要るときは to_cov()"""
     time_power = 0.5
@@ -127,7 +127,7 @@ class FactorCov(MatrixTS):
         return x[:, :, :-1], x[:, :, -1]
 
     def variances(self) -> pd.DataFrame:
-        """t × a : F_{aa,t+1|t}"""
+        """t × a : F_aa"""
         L, s = self._parts()
         return pd.DataFrame((L**2).sum(axis=2) + s**2, index=self._data.index, columns=self.names)
 
@@ -136,7 +136,7 @@ class FactorCov(MatrixTS):
         return self._new(self._data.mul(np.sqrt(k2), axis=0))
 
     def portfolio_var(self, w) -> pd.Series:
-        """行 t: σ²_{P,t+1|t}。推定できない系列（NaN）は、保有が 0 なら無視する"""
+        """行 t: σ²_P = w_{i,t} w_{j,t} F_ij。推定できない系列（NaN）は、保有が 0 なら無視する"""
         L, s = self._parts()
         W = weights_frame(w, self.names, self._data.index).to_numpy()
         wL = np.where(W[:, :, None] == 0, 0, W[:, :, None] * L).sum(axis=1)        # w_i L_ik

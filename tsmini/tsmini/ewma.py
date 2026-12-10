@@ -58,7 +58,7 @@ class EWMA:
         return self._unbias(var, f.notna().cumsum()).dropna(how="all")      # warm-up の行は返さない
 
     def vol(self, x: Increment) -> Vol:
-        return Vol(np.sqrt(self.var(x)), x.freq)
+        return Vol(np.sqrt(self.var(x)), x.freq, period=(0, 1))          # 行 t までの data で、次の 1 期
 
     def cov(self, x: Increment) -> Cov:
         """t × (i, j) : 行列全体（N² 列）"""
@@ -83,7 +83,7 @@ class EWMA:
         ok, N = f.notna().to_numpy(), len(x.names)
         both = ok[:, np.repeat(np.arange(N), N)] & ok[:, np.tile(np.arange(N), N)]   # 列 (i, j) の順
         n = pd.DataFrame(np.cumsum(both, axis=0), index=f.index, columns=cols)
-        return Cov(self._unbias(F, n).dropna(how="all"), x.freq)             # warm-up の行は返さない
+        return Cov(self._unbias(F, n).dropna(how="all"), x.freq, period=(0, 1))   # warm-up の行は返さない
 
     # ---- simulation 用：多数の path の「最後の行」だけをまとめて計算する ----
     def _weights(self, T: int) -> np.ndarray:

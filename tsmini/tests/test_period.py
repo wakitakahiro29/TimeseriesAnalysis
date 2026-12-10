@@ -5,8 +5,8 @@ import pytest
 
 from conftest import frame
 from tsmini import (EWMA, Change, Cov, CovEstimator, Dimensionless, Position,
-                    SimpleReturn, Vol, VolEstimator, apply_vra, qlike, realize, simulate_returns,
-                    standardize)
+                    SimpleReturn, Vol, VolEstimator, apply_vra, horizon_sum, qlike, realize, simulate_garch,
+                    simulate_returns, standardize)
 
 
 def test_defaults():
@@ -116,3 +116,29 @@ def test_weights_must_match_forecast_names():
         qlike(cov, ret, np.full(4, 0.25))
     with pytest.raises(ValueError, match="予測に無い系列"):
         qlike(cov, ret, Position(pd.DataFrame(0.5, index=ret.data.index, columns=["r0", "other"])))
+
+
+def test_types_do_not_fix_forecast_or_realized():
+    """型は量の種類だけ。予測か実現かは period で決まり、default 以外も入れられて、操作の後も保たれる"""
+    ret = simulate_returns(T=300, N=2, seed=1)
+    cov = CovEstimator(vol=EWMA(20), corr=EWMA(40)).fit(ret)
+    realized = Cov(cov.data, period=(-1, 0))                   # 実現の共分散
+    assert realized.scaled(pd.Series(2.0, index=cov.data.index)).period == (-1, 0)
+    assert realized.corr().period == (-1, 0) and realized.between(None, None).period == (-1, 0)
+    rv = Vol(np.sqrt(realized.variances()), period=(-1, 0))   # 実現のボラティリティ
+    assert rv.period == (-1, 0) and rv.scaled(pd.Series(4.0, index=rv.data.index)).period == (-1, 0)
+    forecast_ret = SimpleReturn(ret.data, period=(0, 1))       # return の予測
+    assert horizon_sum(forecast_ret, 5).period == (-4, 1)
+    with pytest.raises(ValueError, match="forecast は予測"):
+        qlike(rv, ret)                                         # 評価の引数の役割だけを確かめる
+    with pytest.raises(ValueError, match="x は実現"):
+        qlike(cov, forecast_ret)
+
+
+def test_estimator_results_are_explicit_forecasts():
+    """estimator や EWMA の結果は、型の default に頼らず、予測の period を明示して返す"""
+    ret = simulate_returns(T=300, N=2, seed=1)
+    assert EWMA(20).vol(ret).period == (0, 1) and EWMA(20).cov(ret).period == (0, 1)
+    assert VolEstimator(vol=EWMA(20), horizon=5).fit(ret).period == (0, 5)
+    _, truth = simulate_garch(T=50, N=2, truth=True)
+    assert truth.period == (0, 1)

@@ -20,18 +20,18 @@ class Position(TS):
 # ============================================================
 
 class Increment(TS):
-    """行 t: 期間 (t-1, t] の変化（return、金利の変化幅など）。time_power = 1
+    """行 t: 期間 (t + a, t + b] の変化（return、金利の変化幅など）。default の (-1, 0) は実現 (t-1, t]。time_power = 1
     0 のまわりで揺れる量であること（推定は平均を 0 とみなす）。欠損は無い前提（前処理で埋めておく）。"""
     time_power = 1
     default_period = (-1, 0)
 
 
 class Change(Increment):
-    """行 t: 変化幅 Δy_t（金利、spread など）"""
+    """行 t: 変化幅 Δy（金利、spread など）"""
 
 
 class SimpleReturn(Increment):
-    """行 t: return r_t"""
+    """行 t: return r"""
 
 
 def horizon_sum(x: Increment, h: int) -> Increment:
@@ -46,16 +46,16 @@ def horizon_sum(x: Increment, h: int) -> Increment:
 
 
 # ============================================================
-# ボラティリティの予測
+# ボラティリティ
 # ============================================================
 
 class Vol(TS):
-    """行 t: σ_{a,t+1|t}。time_power = 1/2"""
+    """行 t: 期間 (t + a, t + b] の σ_a（1 期あたり）。default の (0, 1) は予測 σ_{a,t+1|t}。time_power = 1/2"""
     time_power = 0.5
     default_period = (0, 1)
 
     def variances(self) -> pd.DataFrame:
-        """t × a : σ²_{a,t+1|t}"""
+        """t × a : σ²_a"""
         return self._data**2
 
     def scaled(self, k2: pd.Series) -> "Vol":

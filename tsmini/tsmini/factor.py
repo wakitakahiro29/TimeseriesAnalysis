@@ -36,7 +36,7 @@ class FactorCovEstimator(RiskEstimator):
         L = X @ (v * np.sqrt(np.clip(lam, 0, None))[:, None, :])                   # L L' = X G X'
         values = np.concatenate([L, s.data.loc[t].to_numpy()[:, :, None]], axis=2)
         columns = pd.MultiIndex.from_product([s.names, [*range(K), "specific"]], names=["a", "k"])
-        return FactorCov(pd.DataFrame(values.reshape(len(t), -1), index=t, columns=columns), x.freq)
+        return FactorCov(pd.DataFrame(values.reshape(len(t), -1), index=t, columns=columns), x.freq, period=(0, 1))
 
     def vra(self, **kw) -> "FactorCovEstimator":
         return self._then(apply_vra, **kw)

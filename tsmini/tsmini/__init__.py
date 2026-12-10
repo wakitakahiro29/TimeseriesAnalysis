@@ -5,6 +5,7 @@ design の原則
   1. 単位：data は常に「1期あたり」で持つ。年率化は time_power に従い annualized() の1か所だけ。
   2. 時点：index の t は「その行の値が分かった日」。どの期間の値かは period (a, b) で別に持つ
      （期間 (t + a, t + b]。実現の return は (-1, 0)、1期先の予測は (0, 1)）。
+     型は量の種類だけを表し、予測か実現かは period で決める（型の default はよく使う方）。
      予測と実現を並べるのは timeline.realize だけ（予測の t ≤ 実現の期間の初め、かつ予測の期間が含む）。
      自分で shift しない。
   3. 継承は「量の種類」の1本の線だけ。多重継承・interface class は使わない。
