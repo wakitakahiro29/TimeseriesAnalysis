@@ -1,16 +1,14 @@
-"""モザイク検定：ファクターモデルの残差に、まだ構造が残っていないかを調べる。
+"""モザイク検定：ファクターモデルの残差に、系列にまたがる共通の動きが残っていないかを調べる。
 
 r_{at} = Σ_k X_{ak} f_{kt} + ε_{at} について
-  H0：ε_{at} は系列の間で独立で、ファクターリターン f とも独立。block（短い期間）の中では、各系列の ε の分布は変わらない
-  H1：系列にまたがる共通の動き（足りないファクター）が ε に残っている（統計量 MMC など）
-      または ε が f と相関している（統計量 FactorCorr。exposure の誤りなど）
+  H0：ε_{at} は系列の間で独立。block（短い期間）の中では、各系列の ε の分布は変わらない
+  H1：系列にまたがる共通の動き（足りないファクター）が ε に残っている
 block × 系列のグループ（タイル）ごとに回帰し、タイルの中で日を並べ替えて null 分布を作る。"""
 
 from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass
-from typing import ClassVar
 
 import numpy as np
 import pandas as pd
@@ -28,8 +26,6 @@ from .series import Increment
 # ============================================================
 # 統計量：残差の行列 E（日 × 系列。NaN はその日に使わない系列）→ 数。大きいほど H1 らしい
 # 正規化は、受け取った行列から毎回計算する（実データの値を使い回すと、null 分布がずれる）
-# uses_factors = True の統計量は、(E, F) を受け取る。F は日 × 系列 × ファクターで、
-# F[t, a] は系列 a のタイル以外の系列で推定したファクターリターン（a の ε を含まない）
 # ============================================================
 
 def _normalized(E: np.ndarray) -> np.ndarray:
@@ -87,34 +83,9 @@ class SparsePCAR2:
         return float(1 - (resid**2).sum() / ((Z - Z.mean(axis=0)) ** 2).sum())
 
 
-@dataclass(frozen=True)
-class FactorCorr:
-    """ε / (σ̂_a ŝ_t) と各ファクターリターンの相関について、絶対値のファクターでの最大の、系列での平均。
-    ファクターリターンは、その系列のタイルを除いて推定したもの（同じ回帰から来る見かけの相関を避ける）"""
-    uses_factors: ClassVar[bool] = True
-
-    def __call__(self, E: np.ndarray, F: np.ndarray) -> float:
-        E = _normalized(E)
-        m = np.isfinite(E)[:, :, None] & np.isfinite(F)        # 日 × 系列 × ファクター
-        n = m.sum(axis=0)
-        e = np.where(m, E[:, :, None], 0.0)
-        f = np.where(m, F, 0.0)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            e = np.where(m, e - e.sum(axis=0) / n, 0.0)
-            f = np.where(m, f - f.sum(axis=0) / n, 0.0)
-            rho = (e * f).sum(axis=0) / np.sqrt((e * e).sum(axis=0) * (f * f).sum(axis=0))
-        rho = np.where(n > 2, np.abs(rho), np.nan)
-        best = rho.max(axis=1, initial=-np.inf, where=np.isfinite(rho))
-        return float(best[np.isfinite(best)].mean())
-
-
 # ============================================================
 # 検定
 # ============================================================
-
-def _call(statistic, E: np.ndarray, F) -> float:
-    return statistic(E, F) if getattr(statistic, "uses_factors", False) else statistic(E)
-
 
 @dataclass(frozen=True)
 class TestResult:
@@ -134,10 +105,10 @@ def _pvalue(statistic: float, null: np.ndarray) -> float:
 class MosaicTest(Estimator):
     """block 日ごとに、系列をランダムに D = max(2, ⌈N / (group_size × K)⌉) グループに分け（K は説明変数の数）、
     タイル（block × グループ）ごとに、その系列だけで回帰して残差を作る。
-    exposure と weights は、block の初めに分かっているものを block の中で使う（日ごとに変わると、並べ替えが正確でなくなる）。
+    exposure_at：タイルの回帰に使う exposure と weights。"date"（既定）は各日の値で日ごとに回帰する
+    （exposure の変化が十分遅ければ、並べ替えはほぼ正確）。"block_start" は block の初めの値を block の中で使う
+    （残差がタイルの ε だけで決まるので、並べ替えは正確）。
     block の途中で欠ける系列は、その block では使わない。
-    statistic=FactorCorr() なら、残差とファクターリターンの相関を調べる。ファクターリターンは、タイルごとに
-    そのタイル以外の系列で推定する。並べ替えるのは残差だけ。
     day_scale：その日の大きさ ŝ を計算する範囲。"tile"（既定）は、統計量に渡す前にタイルの中だけで ŝ_{g,t} を
     計算して割る（タイルの行は並べ替えでもまとまって動くので、実データと並べ替えで ŝ の意味が同じになる）。
     "all" は、統計量の中で全系列から ŝ_t を計算する（並べ替えた行列では別々の日の大きさが混ざる）"""
@@ -149,53 +120,54 @@ class MosaicTest(Estimator):
     n_jobs: int = 1
     regression: CrossSectionalRegression = CrossSectionalRegression()
     day_scale: str = "tile"
+    exposure_at: str = "date"
 
     def __post_init__(self):
         if self.block < 2 or self.n_perm < 1 or self.group_size < 1:
             raise ValueError("block は 2 以上、n_perm と group_size は 1 以上です")
         if self.day_scale not in ("all", "tile"):
             raise ValueError(f"day_scale は 'all' か 'tile' です（{self.day_scale!r} が渡されました）")
+        if self.exposure_at not in ("date", "block_start"):
+            raise ValueError(f"exposure_at は 'date' か 'block_start' です（{self.exposure_at!r} が渡されました）")
 
     def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> TestResult:
         index, names, _, R, X, W = self.regression.inputs(y, exposure, weights)
         group_seed, *perm_seeds = np.random.SeedSequence(self.seed).spawn(1 + self.n_perm)
-        uses_factors = getattr(self.statistic, "uses_factors", False)
-        E, F, groups = self._residuals(R, X, W, np.random.default_rng(group_seed), uses_factors)
+        E, groups = self._residuals(R, X, W, np.random.default_rng(group_seed))
         if not np.isfinite(E).any():
             raise ValueError("残差を計算できるタイルがありません（系列が足りないか、exposure が共線です）")
         Z = _tile_scaled(E, groups, self.block) if self.day_scale == "tile" else E
-        statistic = float(_call(self.statistic, Z, F))
+        statistic = float(self.statistic(Z))
         chunks = np.array_split(np.arange(self.n_perm), min(self.n_perm, 4 * effective_n_jobs(self.n_jobs)))
         null = np.concatenate(Parallel(n_jobs=self.n_jobs)(
-            delayed(_null)(Z, F, groups, self.block, [perm_seeds[i] for i in c], self.statistic) for c in chunks))
+            delayed(_null)(Z, groups, self.block, [perm_seeds[i] for i in c], self.statistic) for c in chunks))
         return TestResult(statistic=statistic, null=null, pvalue=_pvalue(statistic, null),
                           resid=y._new(pd.DataFrame(E, index=index, columns=names)))
 
-    def _residuals(self, R: np.ndarray, X: np.ndarray, W, rng, uses_factors: bool = False):
-        """タイルごとの残差 E、（uses_factors なら）タイルの外で推定したファクターリターン F、block ごとの系列のグループ番号"""
+    def _residuals(self, R: np.ndarray, X: np.ndarray, W, rng) -> tuple[np.ndarray, np.ndarray]:
+        """タイルごとの残差 E と、block ごとの系列のグループ番号"""
         E = np.full(R.shape, np.nan)
-        F = np.full((*R.shape, X.shape[2]), np.nan) if uses_factors else None
         starts = range(0, len(R), self.block)
         groups = np.zeros((len(starts), R.shape[1]), int)
         for b, s in enumerate(starts):
-            rows, Xb = slice(s, s + self.block), X[s]          # block の初めの exposure
-            ok = np.isfinite(R[rows]).all(axis=0) & np.isfinite(Xb).all(axis=1)
+            days = np.arange(s, min(s + self.block, len(R)))
+            used = days[:1] if self.exposure_at == "block_start" else days     # exposure と weights を使う日
+            ok = np.isfinite(R[days]).all(axis=0) & np.isfinite(X[used]).all(axis=(0, 2))
             if W is not None:
-                ok &= np.isfinite(W[s])
+                ok &= np.isfinite(W[used]).all(axis=0)
             idx = rng.permutation(np.flatnonzero(ok))
-            D = max(2, -(-len(idx) // (self.group_size * Xb.shape[1])))
+            D = max(2, -(-len(idx) // (self.group_size * X.shape[2])))
             for g, members in enumerate(np.array_split(idx, D)):
                 groups[b, members] = g
-                A = _ols(Xb[members], None if W is None else W[s, members])
-                if A is not None:
-                    r = R[rows][:, members]
-                    E[rows, members] = r - r @ (Xb[members] @ A).T          # (I − X A) r
-                if uses_factors:
-                    others = np.setdiff1d(idx, members)
-                    A = _ols(Xb[others], None if W is None else W[s, others])
+                for t in days:
+                    u = s if self.exposure_at == "block_start" else t
+                    if u == t or t == s:                                    # block_start なら block で 1 回だけ
+                        Xg = X[u][members]
+                        A = _ols(Xg, None if W is None else W[u, members])
                     if A is not None:
-                        F[rows, members] = (R[rows][:, others] @ A.T)[:, None, :]   # このタイルを除いて推定した f̂
-        return E, F, groups
+                        r = R[t, members]
+                        E[t, members] = r - Xg @ (A @ r)                    # (I − X A) r
+        return E, groups
 
 
 def _tile_scaled(E: np.ndarray, groups: np.ndarray, block: int) -> np.ndarray:
@@ -212,7 +184,7 @@ def _tile_scaled(E: np.ndarray, groups: np.ndarray, block: int) -> np.ndarray:
     return Z
 
 
-def _null(E: np.ndarray, F, groups: np.ndarray, block: int, seeds: list, statistic) -> np.ndarray:
+def _null(E: np.ndarray, groups: np.ndarray, block: int, seeds: list, statistic) -> np.ndarray:
     """タイルの中で日（その日のタイル内の全系列）をまとめて並べ替え、統計量を計算する"""
     T, N = E.shape
     out = []
@@ -223,5 +195,5 @@ def _null(E: np.ndarray, F, groups: np.ndarray, block: int, seeds: list, statist
             L = min(block, T - s)
             perm = np.argsort(rng.random((groups[b].max() + 1, L)), axis=1)  # グループごとの日の並べ替え
             src[s:s + L] = s + perm[groups[b]].T
-        out.append(_call(statistic, E[src, np.arange(N)], F))   # F は並べ替えない
+        out.append(statistic(E[src, np.arange(N)]))
     return np.array(out, float)

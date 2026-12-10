@@ -2,14 +2,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tsmini import (MMC, CrossSectionalRegression, Dimensionless, Exposure, FactorCorr, MaxEig, MosaicTest,
-                    SimpleReturn, SparsePCAR2, month_ends, sv_path)
-from tsmini.regression import _ols
+from tsmini import (MMC, CrossSectionalRegression, Dimensionless, Exposure, MaxEig, MosaicTest, SimpleReturn,
+                    SparsePCAR2, month_ends, sv_path)
 
 
-def panel(T=200, N=40, missing=0.0, seed=0, beta=0.0, common_vol=False):
-    """r_{at} = β_a f_{0t} + x_a f_{1t} + ε_{at}。missing > 0 なら、ε に足りないファクター g_t b_a を足す。
-    β_a = 1 + beta × (−1 … 1)（モデルは β = 1 とみなす）。common_vol なら、全部に共通のボラティリティの倍率 m_t を掛ける"""
+def panel(T=200, N=40, missing=0.0, seed=0, common_vol=False, drift=0.0):
+    """r_{at} = f_{0t} + x_{a,t−1} f_{1t} + ε_{at}。missing > 0 なら、ε に足りないファクター g_t b_a を足す。
+    common_vol なら、全部に共通のボラティリティの倍率 m_t を掛ける。drift > 0 なら、exposure がランダムウォークでゆっくり動く"""
     rng = np.random.default_rng(seed)
     idx = pd.bdate_range("2020-01-01", periods=T)
     names = [f"s{a}" for a in range(N)]
@@ -17,20 +16,23 @@ def panel(T=200, N=40, missing=0.0, seed=0, beta=0.0, common_vol=False):
     f = rng.standard_normal((T, 2)) * 0.01
     vol = 0.01 * np.exp(0.3 * rng.standard_normal(N))
     eps = rng.standard_normal((T, N)) * vol + missing * rng.standard_normal((T, 1)) * rng.standard_normal(N) * 0.01
-    b = 1 + beta * np.linspace(-1, 1, N)
+    X = np.tile(x, (T, 1))
+    if drift:
+        X = X + drift * np.cumsum(rng.standard_normal((T, N)), axis=0) / np.sqrt(T)
+    prev = np.vstack([X[:1], X[:-1]])                          # 行 t の return には、行 t − 1 の exposure が効く
     m = sv_path(T, halflife=60, vol_of_vol=0.5, seed=seed)[:, None] if common_vol else 1
-    r = SimpleReturn(pd.DataFrame(m * (f[:, :1] * b + f[:, 1:] * x + eps), index=idx, columns=names))
-    return r, Exposure.from_frames({"x": pd.DataFrame(np.tile(x, (T, 1)), index=idx, columns=names)})
+    r = SimpleReturn(pd.DataFrame(m * (f[:, :1] + f[:, 1:] * prev + eps), index=idx, columns=names))
+    return r, Exposure.from_frames({"x": pd.DataFrame(X, index=idx, columns=names)})
 
 
-@pytest.mark.parametrize("statistic", [MMC(), FactorCorr()])
+@pytest.mark.parametrize("statistic", [MMC(), MaxEig()])
 def test_size_under_null(statistic):
     """H0 の下では、p ≤ 0.1 になる割合は 0.1（n_perm = 19 なら p は 1/20 刻み）"""
     p = np.array([MosaicTest(statistic=statistic, n_perm=19, seed=s).fit(*panel(seed=s)).pvalue for s in range(300)])
     assert 0.06 < (p <= 0.1).mean() < 0.15
 
 
-@pytest.mark.parametrize("statistic", [MMC(), FactorCorr()])
+@pytest.mark.parametrize("statistic", [MMC(), MaxEig()])
 def test_size_with_common_volatility(statistic):
     """全系列に共通のボラティリティの変動（無相関だが独立ではない）があっても、ŝ_t で割るので棄却しすぎない"""
     p = np.array([MosaicTest(statistic=statistic, n_perm=19, seed=s).fit(*panel(T=500, seed=s, common_vol=True)).pvalue
@@ -38,21 +40,29 @@ def test_size_with_common_volatility(statistic):
     assert (p <= 0.1).mean() < 0.17
 
 
-def test_factor_corr_finds_wrong_beta():
-    """β が 1 でない系列の残差は、市場（const）のリターンと相関する"""
-    r, x = panel(beta=0.5)
-    assert MosaicTest(statistic=FactorCorr(), n_perm=49).fit(r, x).pvalue == 1 / 50
+def test_exposure_at():
+    """exposure が日ごとに変わるとき、"date" はその日の exposure で回帰するのでファクターを消し切る。
+    "block_start" は block の初めの exposure を使うので、消し残る"""
+    rng = np.random.default_rng(0)
+    T, N = 60, 30
+    idx = pd.bdate_range("2020-01-01", periods=T)
+    X = rng.standard_normal(N) + np.cumsum(rng.standard_normal((T, N)), axis=0) * 0.3
+    f = rng.standard_normal((T, 2)) * 0.01
+    R = np.full((T, N), np.nan)
+    R[1:] = f[1:, :1] + f[1:, 1:] * X[:-1]                     # 誤差なし。行 t は行 t − 1 の exposure
+    ret = SimpleReturn(pd.DataFrame(R, index=idx))
+    x = Exposure.from_frames({"x": pd.DataFrame(X, index=idx)})
+    assert np.allclose(MosaicTest(n_perm=1).fit(ret, x).resid.data, 0)
+    assert not np.allclose(MosaicTest(n_perm=1, exposure_at="block_start").fit(ret, x).resid.data, 0)
+    with pytest.raises(ValueError, match="exposure_at"):
+        MosaicTest(exposure_at="start")
 
 
-def test_factors_come_from_other_tiles():
-    """F[t, a] は、a のタイル以外の系列だけで推定したファクターリターン"""
-    r, x = panel(T=30)
-    test = MosaicTest(statistic=FactorCorr())
-    _, _, _, R, X, _ = test.regression.inputs(r, x)
-    E, F, groups = test._residuals(R, X, None, np.random.default_rng(0), uses_factors=True)
-    others = np.flatnonzero(groups[0] != groups[0, 0])
-    assert np.allclose(F[:10, 0], R[:10][:, others] @ _ols(X[0][others]).T)
-    assert np.isfinite(F).all() and np.isfinite(E).all()
+def test_size_with_moving_exposure():
+    """exposure がゆっくり動くとき、"date" の並べ替えは正確ではないが、棄却しすぎない"""
+    p = np.array([MosaicTest(statistic=MaxEig(), n_perm=19, seed=s).fit(*panel(seed=s, drift=0.5)).pvalue
+                  for s in range(200)])
+    assert 0.05 < (p <= 0.1).mean() < 0.16
 
 
 @pytest.mark.parametrize("statistic", [MMC(), MaxEig(), SparsePCAR2()])
@@ -96,10 +106,6 @@ def test_statistics():
     assert MMC()(rank1) == pytest.approx(1) and MaxEig()(rank1) == pytest.approx(1)
     assert MMC()(noise) < 0.4 and MaxEig()(noise) < 0.2
     assert SparsePCAR2()(rank1 + 0.1 * noise) > 0.6 > 0.2 > SparsePCAR2()(noise)   # ŝ_t で割ると、信号の小さい日はノイズになる
-    F = rng.standard_normal((100, 20, 2))
-    related = F.copy()
-    related[:, :, 0] += noise
-    assert FactorCorr()(noise, F) < 0.3 < 0.6 < FactorCorr()(noise, related)
     with_nan = noise.copy()
     with_nan[:50, 0] = np.nan
     assert np.isfinite([MMC()(with_nan), MaxEig()(with_nan), SparsePCAR2()(with_nan)]).all()
@@ -107,7 +113,8 @@ def test_statistics():
 
 def test_repr():
     assert repr(MosaicTest(n_perm=99)) == ("MosaicTest(statistic=MMC(), block=10, group_size=5, n_perm=99, seed=0, "
-                                           "n_jobs=1, regression=CrossSectionalRegression(intercept=True), day_scale='tile')")
+                                           "n_jobs=1, regression=CrossSectionalRegression(intercept=True), day_scale='tile', "
+                                           "exposure_at='date')")
     with pytest.raises(ValueError, match="day_scale"):
         MosaicTest(day_scale="block")
 
@@ -118,7 +125,7 @@ def test_tile_scale_commutes_with_permutation():
     r, x = panel()
     test = MosaicTest(day_scale="tile")
     _, _, _, R, X, _ = test.regression.inputs(r, x)
-    E, _, groups = test._residuals(R, X, None, np.random.default_rng(0))
+    E, groups = test._residuals(R, X, None, np.random.default_rng(0))
     rng = np.random.default_rng(1)
     T, N = E.shape
     src = np.empty((T, N), int)
