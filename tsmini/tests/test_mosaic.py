@@ -107,7 +107,7 @@ def test_statistics():
 
 def test_repr():
     assert repr(MosaicTest(n_perm=99)) == ("MosaicTest(statistic=MMC(), block=10, group_size=5, n_perm=99, seed=0, "
-                                           "n_jobs=1, regression=CrossSectionalRegression(intercept=True), day_scale='all')")
+                                           "n_jobs=1, regression=CrossSectionalRegression(intercept=True), day_scale='tile')")
     with pytest.raises(ValueError, match="day_scale"):
         MosaicTest(day_scale="block")
 

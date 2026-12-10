@@ -138,9 +138,9 @@ class MosaicTest(Estimator):
     block の途中で欠ける系列は、その block では使わない。
     statistic=FactorCorr() なら、残差とファクターリターンの相関を調べる。ファクターリターンは、タイルごとに
     そのタイル以外の系列で推定する。並べ替えるのは残差だけ。
-    day_scale：統計量に渡す前に、その日の大きさ ŝ_t で割る範囲。"all" は統計量の中で全系列から計算する（既定）。
-    "tile" は先にタイルの中だけで ŝ_{g,t} を計算して割る（タイルの行は並べ替えでもまとまって動くので、
-    実データと並べ替えで ŝ の意味が同じになる。代わりに ŝ_{g,t} は少ない系列から計算するのでノイズが大きい）"""
+    day_scale：その日の大きさ ŝ を計算する範囲。"tile"（既定）は、統計量に渡す前にタイルの中だけで ŝ_{g,t} を
+    計算して割る（タイルの行は並べ替えでもまとまって動くので、実データと並べ替えで ŝ の意味が同じになる）。
+    "all" は、統計量の中で全系列から ŝ_t を計算する（並べ替えた行列では別々の日の大きさが混ざる）"""
     statistic: object = MMC()
     block: int = 10
     group_size: int = 5
@@ -148,7 +148,7 @@ class MosaicTest(Estimator):
     seed: int = 0
     n_jobs: int = 1
     regression: CrossSectionalRegression = CrossSectionalRegression()
-    day_scale: str = "all"
+    day_scale: str = "tile"
 
     def __post_init__(self):
         if self.block < 2 or self.n_perm < 1 or self.group_size < 1:
