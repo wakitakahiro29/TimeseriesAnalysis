@@ -268,3 +268,45 @@ def test_cross_section_needs_common_names(panel):
     x = Exposure.from_frames({k: v.set_axis(range(8), axis=1) for k, v in frames.items()})
     with pytest.raises(ValueError, match="共通の系列"):
         CrossSectionalRegression().fit(ret, x)
+
+
+def test_two_stage_cross_sectional_regression(panel):
+    """first：時点ごとに、定数項と first で重み付き回帰し、その残差を残りの説明変数で重み付き回帰する"""
+    ret, frames, _ = panel
+    rng = np.random.default_rng(3)
+    r = ret.data + rng.standard_normal(ret.data.shape) * 0.01
+    w = pd.DataFrame(rng.uniform(0.5, 2, r.shape), index=r.index, columns=r.columns)
+    x, weights = Exposure.from_frames(frames), Dimensionless(w, period=(0, 1))
+    res = CrossSectionalRegression(first=("value",)).fit(SimpleReturn(r), x, weights)
+    t = 10                                                     # r の行 t は、行 t − 1 の exposure と重みを使う
+    sw = np.sqrt(w.iloc[t - 1].to_numpy())
+    X1 = np.column_stack([np.ones(8), frames["value"].iloc[t - 1]])
+    X2 = frames["size"].iloc[t - 1].to_numpy()[:, None]
+    y = r.iloc[t].to_numpy()
+    b1 = np.linalg.lstsq(X1 * sw[:, None], y * sw, rcond=None)[0]
+    r1 = y - X1 @ b1
+    b2 = np.linalg.lstsq(X2 * sw[:, None], r1 * sw, rcond=None)[0]
+    assert np.allclose(res.coef.data.loc[r.index[t]], [*b1, *b2])
+    assert np.allclose(res.resid.data.loc[r.index[t]], r1 - X2 @ b2)
+    joint = CrossSectionalRegression().fit(SimpleReturn(r), x, weights)
+    assert not np.allclose(joint.resid.data, res.resid.data)  # 一度に回帰したのとは違う
+    assert repr(CrossSectionalRegression(first=("value",))) == "CrossSectionalRegression(intercept=True, first=('value',))"
+    assert repr(CrossSectionalRegression()) == "CrossSectionalRegression(intercept=True)"
+    with pytest.raises(ValueError, match="first の"):
+        CrossSectionalRegression(first=("beta",)).fit(SimpleReturn(r), x)
+    with pytest.raises(TypeError, match="tuple"):
+        CrossSectionalRegression(first="value")
+
+
+def test_two_stage_regression_in_mosaic_tiles(panel):
+    """MosaicTest のタイルの回帰も、regression の 2 段階に従う"""
+    from tsmini import MosaicTest
+    ret, frames, _ = panel
+    r = ret.data + np.random.default_rng(4).standard_normal(ret.data.shape) * 0.01
+    test = MosaicTest(regression=CrossSectionalRegression(first=("value",)), group_size=2)
+    _, _, factors, R, X, W = test.regression.inputs(SimpleReturn(r), Exposure.from_frames(frames))
+    E, groups = test._residuals(R, X, W, np.random.default_rng(0), factors)
+    members = np.flatnonzero(groups[0] == 0)
+    reg = CrossSectionalRegression(first=("value",))
+    A, _ = reg.solve(X[0][members], None, factors)
+    assert np.allclose(E[0, members], R[0, members] - X[0][members] @ (A @ R[0, members]))

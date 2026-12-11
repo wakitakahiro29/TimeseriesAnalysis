@@ -154,12 +154,44 @@ class CrossSectionalRegression(Estimator):
     intercept = True なら定数項 "const" を足す。業種 dummy のように、足すと 1 になる exposure があるときは False にする
     （True のままでも回帰はでき、残差は同じ。ただ定数項と業種の係数は共線で決まらず、そのままでは読めない）
     （市場と、業種の市場との差に分けるときは、結果を split_market に渡す）。
-    weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）"""
+    weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）。
+    first：2 段階で回帰するときに、先に回帰する説明変数の名前（定数項があれば、定数項も 1 段目）。
+    時点ごとに、1 段目の説明変数だけで回帰し、その残差を残りの説明変数で回帰する（どちらも同じ weights）。
+    残りの説明変数の係数は、1 段目の説明変数を除いた回帰ではないので、全部を一度に入れた回帰とは係数も残差も違う。
+    空（既定）なら、全部を一度に回帰する"""
     intercept: bool = True
+    first: tuple = ()
+
+    def __post_init__(self):
+        if isinstance(self.first, str):
+            raise TypeError(f"first は説明変数の名前の tuple です（{self.first!r} なら ({self.first!r},)）")
+        object.__setattr__(self, "first", tuple(self.first))
+
+    def _params(self) -> list[str]:
+        return [p for p in super()._params() if self.first or not p.startswith("first=")]
+
+    def solve(self, Z: np.ndarray, w: np.ndarray | None, factors: list) -> tuple[np.ndarray | None, bool]:
+        """1 時点の回帰：Z（系列 n × 説明変数 k、design の並び）→ (A_kn か None、共線か)。係数は g = A r。
+        first があれば 2 段階：g₁ = A₁ r、g₂ = A₂ (r − Z₁ g₁)"""
+        if not self.first:
+            return _ols_rank(Z, w)
+        one = np.array([f == "const" or f in self.first for f in factors])
+        A1, c1 = _ols_rank(Z[:, one], w)
+        if A1 is None or one.all():
+            return A1, c1
+        A2, c2 = _ols_rank(Z[:, ~one], w)
+        if A2 is None:
+            return None, c1 or c2
+        A = np.empty((len(factors), len(Z)))
+        A[one], A[~one] = A1, A2 - (A2 @ Z[:, one]) @ A1        # A₂ (I − Z₁ A₁) を、n × n の行列を作らずに
+        return A, c1 or c2
 
     def design(self, X: pd.DataFrame, exposure: Exposure, names: list) -> tuple[np.ndarray, list]:
         """exposure と同じ columns の X（t × (a, k)）を、説明変数 X_tak（定数項を含む）とその名前にする"""
         factors = list(exposure.factors)
+        unknown = [f for f in self.first if f not in factors]
+        if unknown:
+            raise ValueError(f"first の {unknown} が exposure にありません（exposure：{factors}）")
         Z = X[pd.MultiIndex.from_product([names, factors])].to_numpy().reshape(len(X), len(names), len(factors))
         if self.intercept:
             Z = np.concatenate([np.ones((*Z.shape[:2], 1)), Z], axis=2)
@@ -199,7 +231,7 @@ class CrossSectionalRegression(Estimator):
         A, done = np.zeros((T, K, N)), np.zeros(T, bool)
         collinear = 0
         for t in range(T):
-            A_t, c = _ols_rank(Z[t, ok[t]], None if W is None else W[t, ok[t]])
+            A_t, c = self.solve(Z[t, ok[t]], None if W is None else W[t, ok[t]], factors)
             if A_t is not None:
                 A[t][:, ok[t]], done[t] = A_t, True
                 collinear += c

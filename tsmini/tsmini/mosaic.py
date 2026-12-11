@@ -19,7 +19,7 @@ from sklearn.decomposition import SparsePCA
 from .core import TS
 from .estimators import Estimator
 from .matrix import Exposure
-from .regression import CrossSectionalRegression, _ols
+from .regression import CrossSectionalRegression
 from .series import Increment
 from .timeline import asof
 
@@ -256,10 +256,10 @@ class MosaicTest(Estimator):
             raise ValueError(f"exposure_at は 'date' か 'block_start' です（{self.exposure_at!r} が渡されました）")
 
     def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> TestResult:
-        index, names, _, R, X, W = self.regression.inputs(y, exposure, weights)
+        index, names, factors, R, X, W = self.regression.inputs(y, exposure, weights)
         statistic = self.statistic.align(names) if hasattr(self.statistic, "align") else self.statistic
         group_seed, *perm_seeds = np.random.SeedSequence(self.seed).spawn(1 + self.n_perm)
-        E, groups = self._residuals(R, X, W, np.random.default_rng(group_seed))
+        E, groups = self._residuals(R, X, W, np.random.default_rng(group_seed), factors)
         if not np.isfinite(E).any():
             raise ValueError("残差を計算できるタイルがありません（タイルの系列の数が、exposure の張る次元以下です）")
         Z = _tile_scaled(E, groups, self.block) if self.day_scale == "tile" else E
@@ -270,8 +270,9 @@ class MosaicTest(Estimator):
         return TestResult(statistic=value, null=null, pvalue=_pvalue(value, null),
                           resid=y._new(pd.DataFrame(E, index=index, columns=names)))
 
-    def _residuals(self, R: np.ndarray, X: np.ndarray, W, rng) -> tuple[np.ndarray, np.ndarray]:
-        """タイルごとの残差 E と、block ごとの系列のグループ番号"""
+    def _residuals(self, R: np.ndarray, X: np.ndarray, W, rng, factors: list | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """タイルごとの残差 E と、block ごとの系列のグループ番号。回帰は regression.solve（first があれば 2 段階）"""
+        factors = list(range(X.shape[2])) if factors is None else factors
         E = np.full(R.shape, np.nan)
         starts = range(0, len(R), self.block)
         groups = np.zeros((len(starts), R.shape[1]), int)
@@ -289,8 +290,11 @@ class MosaicTest(Estimator):
                     u = s if self.exposure_at == "block_start" else t
                     if u == t or t == s:                                    # block_start なら block で 1 回だけ
                         Xg = X[u][members]
-                        Xg = Xg[:, (Xg != 0).any(axis=0)]                   # タイルに居ない業種 dummy などは残差に効かない
-                        A = _ols(Xg, None if W is None else W[u, members]) if Xg.shape[1] else np.zeros((0, len(members)))
+                        used_k = (Xg != 0).any(axis=0)                     # タイルに居ない業種 dummy などは残差に効かない
+                        Xg = Xg[:, used_k]
+                        A = (self.regression.solve(Xg, None if W is None else W[u, members],
+                                                   [f for f, k in zip(factors, used_k) if k])[0]
+                             if Xg.shape[1] else np.zeros((0, len(members))))
                     if A is not None:
                         r = R[t, members]
                         E[t, members] = r - Xg @ (A @ r)                    # (I − X A) r
