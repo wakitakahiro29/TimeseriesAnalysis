@@ -96,12 +96,20 @@ def _sse(regression: CrossSectionalRegression, R, Z, W, ok, factors: list) -> np
 
 
 def explanatory_gain(y: Increment, exposure: Exposure, new: pd.Series, weights: TS | None = None,
-                     regression: CrossSectionalRegression = CrossSectionalRegression()) -> ExplanatoryGain:
+                     regression: CrossSectionalRegression = CrossSectionalRegression(),
+                     compare_with=None) -> ExplanatoryGain:
     """新しいファクター（時点によらない exposure new、系列の名前が index。無い系列は 0）を足したときの R² の上昇と、
     既存の説明変数 k を 1 つずつ抜いたときの R² の減少。R² = 1 − Σ w ε² / Σ w y²（全時点・全系列をまとめて。
     w は weights、無ければ 1）。どの回帰も、既存の説明変数での回帰に使った時点と系列でそろえて比べる。
     定数項は抜く対象にしない。regression.first に入っている説明変数を抜くときは、first からも外す。
+    compare_with：抜いて比べる説明変数の名前（既定の None は全部）。業種 dummy のように一部の系列にしか効かない
+    説明変数は、1 つあたりの R² の減少が小さいので、全部の中央値は小さくなりやすい。全系列に効くスタイルだけと
+    比べれば、「典型的なスタイルと同じくらい説明するか」になる。
     weights（例：時価総額の平方根）は、exposure と同じく期間の初めに分かっていた値"""
+    compare = list(exposure.factors) if compare_with is None else list(compare_with)
+    unknown = [k for k in compare if k not in exposure.factors]
+    if unknown or not compare:
+        raise ValueError(f"compare_with の {unknown or compare} が exposure にありません（exposure：{list(exposure.factors)}）")
     index, names, factors, R, Z, W = regression.inputs(y, exposure, weights)
     ok = np.isfinite(R) & np.isfinite(Z).all(axis=2)
     if W is not None:
@@ -123,7 +131,7 @@ def explanatory_gain(y: Increment, exposure: Exposure, new: pd.Series, weights: 
     gain = loss(base) - loss(_sse(regression, R, np.concatenate([Z, x], axis=2), W, ok, [*factors, None]))
     drops = {}
     for j, k in enumerate(factors):
-        if k == "const" and regression.intercept:
+        if k not in compare:                                   # 定数項も、ここで外れる
             continue
         reg = replace(regression, first=tuple(f for f in regression.first if f != k))
         drops[k] = loss(_sse(reg, R, np.delete(Z, j, axis=2), W, ok, [f for f in factors if f != k])) - loss(base)
@@ -162,6 +170,7 @@ class FactorScreen(Estimator):
        R² の減少の中央値を超えるか（explanatory_gain。weights を渡せば重み付き）。
        gain_from="current"（既定）はその期間の固有ファクター、"previous" は前の期間の固有ファクターの exposure を足す。
        その期間の残差から選んだ方向は、ノイズだけでも R² を上げる（選び方の偏り）。"previous" なら偏りが無い。
+       compare_with：中央値を取る説明変数の名前（既定の None は全部。例：スタイルだけ）。
     1、3、4 をすべて満たす期間を「重要」とする。最初の期間は 3 を判定できないので、重要にならない。
     回帰（test.regression）は、検定、固有ファクター、説明力で同じものを使う"""
     threshold: float
@@ -169,8 +178,13 @@ class FactorScreen(Estimator):
     test: MosaicTest = field(default_factory=lambda: MosaicTest(statistic=MaxEig()))
     alpha: float = 0.05
     gain_from: str = "current"
+    compare_with: tuple | None = None
 
     def __post_init__(self):
+        if self.compare_with is not None:
+            if isinstance(self.compare_with, str):
+                raise TypeError(f"compare_with は説明変数の名前の tuple です（{self.compare_with!r} なら ({self.compare_with!r},)）")
+            object.__setattr__(self, "compare_with", tuple(self.compare_with))
         if self.gain_from not in ("current", "previous"):
             raise ValueError(f"gain_from は 'current' か 'previous' です（{self.gain_from!r}）")
         if not 0 <= self.threshold <= 1:
@@ -194,7 +208,8 @@ class FactorScreen(Estimator):
                 if prev.loading[common] @ ef.loading[common] < 0:                # 符号を前の期間にそろえる
                     ef = EigenFactor(-ef.loading, -ef.exposure, -ef.returns, ef.share)
             source = ef if self.gain_from == "current" else prev
-            g = None if source is None else explanatory_gain(part, exposure, source.exposure, weights, self.test.regression)
+            g = None if source is None else explanatory_gain(part, exposure, source.exposure, weights, self.test.regression,
+                                                             self.compare_with)
             rows[end] = {"start": part.data.index[0], "days": len(part.data), "pvalue": res.pvalue,
                          "share": ef.share, "n_effective": ef.n_effective, "cos": cos,
                          "gain": np.nan if g is None else g.gain, "median_drop": np.nan if g is None else g.median_drop,

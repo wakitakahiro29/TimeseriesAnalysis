@@ -62,6 +62,11 @@ def test_explanatory_gain():
     assert first.gain > 0 and set(first.drops.index) == set(x.factors)   # x0 を抜くときは first からも外す
     with_const = explanatory_gain(ret, x, ef.exposure)                     # 定数項は抜く対象にしない
     assert "const" not in with_const.drops.index
+    styles = explanatory_gain(ret, x, ef.exposure, regression=REG, compare_with=["x0", "x1"])
+    assert list(styles.drops.index) == ["x0", "x1"] and np.allclose(styles.drops, res.drops[["x0", "x1"]])
+    assert styles.gain == res.gain and styles.median_drop > res.median_drop   # スタイルは業種 1 つより強い
+    with pytest.raises(ValueError, match="compare_with"):
+        explanatory_gain(ret, x, ef.exposure, regression=REG, compare_with=["beta"])
 
 
 def test_factor_screen():
@@ -85,6 +90,11 @@ def test_factor_screen():
         FactorScreen(threshold=0.5, months=5)
     with pytest.raises(ValueError, match="threshold"):
         FactorScreen(threshold=1.5)
+    styles = FactorScreen(threshold=0.5, test=test, compare_with=["x0", "x1"]).fit(*make(missing=0.3)[:2])
+    assert list(styles.drops.columns) == ["x0", "x1"] and (styles.table["median_drop"] > t["median_drop"]).all()
+    assert repr(FactorScreen(threshold=0.5, compare_with=["x0"])).count("compare_with=('x0',)") == 1
+    with pytest.raises(TypeError, match="tuple"):
+        FactorScreen(threshold=0.5, compare_with="x0")
     with pytest.raises(ValueError, match="gain_from"):
         FactorScreen(threshold=0.5, gain_from="next")
 

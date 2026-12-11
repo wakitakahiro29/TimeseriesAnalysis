@@ -1106,13 +1106,16 @@ drops: pd.Series                                           # 説明変数 k ご�
 上昇が、既存の説明変数を抜いたときの減少の中央値を超えるか
 ```
 
-### `explanatory_gain(y: Increment, exposure: Exposure, new: pd.Series, weights: TS | None = None, regression: CrossSectionalRegression = CrossSectionalRegression()) -> ExplanatoryGain`
+### `explanatory_gain(y: Increment, exposure: Exposure, new: pd.Series, weights: TS | None = None, regression: CrossSectionalRegression = CrossSectionalRegression(), compare_with=None) -> ExplanatoryGain`
 
 ```text
 新しいファクター（時点によらない exposure new、系列の名前が index。無い系列は 0）を足したときの R² の上昇と、
 既存の説明変数 k を 1 つずつ抜いたときの R² の減少。R² = 1 − Σ w ε² / Σ w y²（全時点・全系列をまとめて。
 w は weights、無ければ 1）。どの回帰も、既存の説明変数での回帰に使った時点と系列でそろえて比べる。
 定数項は抜く対象にしない。regression.first に入っている説明変数を抜くときは、first からも外す。
+compare_with：抜いて比べる説明変数の名前（既定の None は全部）。業種 dummy のように一部の系列にしか効かない
+説明変数は、1 つあたりの R² の減少が小さいので、全部の中央値は小さくなりやすい。全系列に効くスタイルだけと
+比べれば、「典型的なスタイルと同じくらい説明するか」になる。
 weights（例：時価総額の平方根）は、exposure と同じく期間の初めに分かっていた値
 ```
 
@@ -1157,6 +1160,7 @@ months か月ごと（暦の上で 1 年を割った期間。6 なら 1〜6 月�
    R² の減少の中央値を超えるか（explanatory_gain。weights を渡せば重み付き）。
    gain_from="current"（既定）はその期間の固有ファクター、"previous" は前の期間の固有ファクターの exposure を足す。
    その期間の残差から選んだ方向は、ノイズだけでも R² を上げる（選び方の偏り）。"previous" なら偏りが無い。
+   compare_with：中央値を取る説明変数の名前（既定の None は全部。例：スタイルだけ）。
 1、3、4 をすべて満たす期間を「重要」とする。最初の期間は 3 を判定できないので、重要にならない。
 回帰（test.regression）は、検定、固有ファクター、説明力で同じものを使う
 ```
@@ -1169,6 +1173,7 @@ months: int = 6
 test: MosaicTest = field(default_factory=lambda: MosaicTest(statistic=MaxEig()))
 alpha: float = 0.05
 gain_from: str = "current"
+compare_with: tuple | None = None
 ```
 
 #### `fit(y: Increment, exposure: Exposure, weights: TS | None = None) -> ScreenResult`
