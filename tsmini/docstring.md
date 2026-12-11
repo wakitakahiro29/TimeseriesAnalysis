@@ -19,8 +19,9 @@
 - [regression](#regression)：`CrossSection`、`CrossSectionalFit`、`CrossSectionalRegression`、`TimeSeriesFit`、`TimeSeriesRegression`、`split_market`
 - [factor](#factor)：`FactorCovEstimator`
 - [mosaic](#mosaic)：`MMC`、`QMC`、`MaxEig`、`MosaicTest`、`SparsePCAR2`、`TestResult`、`VarianceRatio`、`principal_portfolios`
+- [screen](#screen)：`EigenFactor`、`ExplanatoryGain`、`FactorScreen`、`ScreenResult`、`cosine_similarity`、`eigen_factor`、`explanatory_gain`、`sphere_path`
 - [explore](#explore)：`acf`、`acf_null_var`、`cross_corr`、`cross_corr_null_var`、`qq`、`variance_ratio`、`variance_ratio_null_var`
-- [plot](#plot)：`plot_acf`、`plot_corr`、`plot_lead_lag`、`plot_qq`、`plot_variance_ratio`
+- [plot](#plot)：`plot_acf`、`plot_corr`、`plot_lead_lag`、`plot_qq`、`plot_sphere_path`、`plot_variance_ratio`
 - [simulate](#simulate)：`regime_path`、`simulate_arma`、`simulate_bekk`、`simulate_changes`、`simulate_garch`、`simulate_returns`、`sv_path`
 
 ## package
@@ -55,8 +56,9 @@ module
   factor       RiskEstimator → FactorCovEstimator（ファクターリスクモデル）
   mosaic       MosaicTest（統計量 MMC, QMC, MaxEig, SparsePCAR2, VarianceRatio）、検定の結果 TestResult、
                principal_portfolios
+  screen       FactorScreen（新しいファクターの判定）、eigen_factor, cosine_similarity, explanatory_gain, sphere_path
   explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
-  plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag（matplotlib が必要）
+  plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag, plot_sphere_path（matplotlib が必要）
   simulate     simulate_returns, simulate_changes, simulate_arma, simulate_garch, simulate_bekk,
                regime_path, sv_path
 ```
@@ -765,13 +767,25 @@ resid: Increment                                           # t × a : 回帰に�
 intercept = True なら定数項 "const" を足す。業種 dummy のように、足すと 1 になる exposure があるときは False にする
 （True のままでも回帰はでき、残差は同じ。ただ定数項と業種の係数は共線で決まらず、そのままでは読めない）
 （市場と、業種の市場との差に分けるときは、結果を split_market に渡す）。
-weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）
+weights（t × a の TS）を渡すと重み付き回帰。exposure と同じく、期間の初めに分かっていた値を使う（例：時価総額の平方根）。
+first：2 段階で回帰するときに、先に回帰する説明変数の名前（定数項があれば、定数項も 1 段目）。
+時点ごとに、1 段目の説明変数だけで回帰し、その残差を残りの説明変数で回帰する（どちらも同じ weights）。
+残りの説明変数の係数は、1 段目の説明変数を除いた回帰ではないので、全部を一度に入れた回帰とは係数も残差も違う。
+空（既定）なら、全部を一度に回帰する
 ```
 
 フィールドと属性：
 
 ```python
 intercept: bool = True
+first: tuple = ()
+```
+
+#### `solve(Z: np.ndarray, w: np.ndarray | None, factors: list) -> tuple[np.ndarray | None, bool]`
+
+```text
+1 時点の回帰：Z（系列 n × 説明変数 k、design の並び）→ (A_kn か None、共線か)。係数は g = A r。
+first があれば 2 段階：g₁ = A₁ r、g₂ = A₂ (r − Z₁ g₁)
 ```
 
 #### `design(X: pd.DataFrame, exposure: Exposure, names: list) -> tuple[np.ndarray, list]`
@@ -1021,6 +1035,156 @@ exposure_at: str = "date"
 
 （docstring なし）
 
+## screen
+
+`tsmini/screen.py`
+
+```text
+新しいファクターの判定：期間ごとに、残差に共通の動き（足りないファクター）があるかをモザイク検定で調べ、
+あればその動きを固有ファクター（残差の第 1 主成分）として取り出し、続いているか、説明力を十分に上げるかで判定する。
+```
+
+### class `EigenFactor`
+
+`@dataclass(frozen=True)`
+
+```text
+残差の第 1 主成分。ε_{at} ≈ exposure_a × returns_t
+```
+
+フィールドと属性：
+
+```python
+loading: pd.Series                                         # v_a：z = ε / (σ̂_a ŝ_t) の第 1 主成分（Σ v² = 1）
+exposure: pd.Series                                        # x_a = σ̂_a v_a（return の単位の exposure）
+returns: pd.Series                                         # f_t = Σ_a v_a ε_{at} / σ̂_a（w = v / σ̂ の portfolio の残差 return）
+share: float                                               # 第 1 主成分が説明する割合 λ_max / Σλ（MaxEig と同じ）
+```
+
+#### `n_effective -> float`（property）
+
+```text
+方向にかかわる実質の系列の数 1 / Σ v_a⁴
+```
+
+### `eigen_factor(resid: Increment) -> EigenFactor`
+
+```text
+残差 ε（t × a）から固有ファクターを作る。ε / (σ̂_a ŝ_t) の第 1 主成分 v（使わなかったマスは 0）。
+符号は、絶対値の最大の要素が正になるようにそろえる。σ̂_a や v を計算できない系列の loading と exposure は 0。
+方向を探す残差は、重みなしの回帰で作る（重み付きの回帰の残差には、exposure の方向に見かけの相関がある）
+```
+
+### `cosine_similarity(a: pd.Series, b: pd.Series) -> float`
+
+```text
+2 つの方向の |cos|（系列の名前で合わせ、片方にしか無い系列は 0。固有ベクトルの符号は決まらないので絶対値）
+```
+
+### class `ExplanatoryGain`
+
+`@dataclass(frozen=True)`
+
+```text
+新しいファクターを足したときの説明力の上昇と、既存の説明変数を 1 つ抜いたときの減少（どちらも R² の差）
+```
+
+フィールドと属性：
+
+```python
+gain: float                                                # R²（既存 ＋ 新） − R²（既存）
+drops: pd.Series                                           # 説明変数 k ごとの R²（既存） − R²（既存 − k）
+```
+
+#### `median_drop -> float`（property）
+
+（docstring なし）
+
+#### `material -> bool`（property）
+
+```text
+上昇が、既存の説明変数を抜いたときの減少の中央値を超えるか
+```
+
+### `explanatory_gain(y: Increment, exposure: Exposure, new: pd.Series, weights: TS | None = None, regression: CrossSectionalRegression = CrossSectionalRegression()) -> ExplanatoryGain`
+
+```text
+新しいファクター（時点によらない exposure new、系列の名前が index。無い系列は 0）を足したときの R² の上昇と、
+既存の説明変数 k を 1 つずつ抜いたときの R² の減少。R² = 1 − Σ w ε² / Σ w y²（全時点・全系列をまとめて。
+w は weights、無ければ 1）。どの回帰も、既存の説明変数での回帰に使った時点と系列でそろえて比べる。
+定数項は抜く対象にしない。regression.first に入っている説明変数を抜くときは、first からも外す。
+weights（例：時価総額の平方根）は、exposure と同じく期間の初めに分かっていた値
+```
+
+### class `ScreenResult`
+
+`@dataclass(frozen=True)`
+
+```text
+FactorScreen の結果。table の行は期間（index は期間の最後の日）
+```
+
+フィールドと属性：
+
+```python
+table: pd.DataFrame                                        # 期間ごとの p 値、固有ファクター、cos、説明力と判定
+factors: dict                                              # 期間の最後の日 → EigenFactor（符号は前の期間にそろえてある）
+drops: pd.DataFrame                                        # 期間 × 既存の説明変数：抜いたときの R² の減少
+```
+
+#### `important -> pd.DataFrame`（property）
+
+```text
+重要と判定した期間
+```
+
+#### `loadings -> pd.DataFrame`（property）
+
+```text
+系列 × 期間：固有ファクターの loading（plot_sphere_path に渡せる）
+```
+
+### class `FactorScreen`（Estimator を継承）
+
+`@dataclass(frozen=True, repr=False)`
+
+```text
+months か月ごと（暦の上で 1 年を割った期間。6 なら 1〜6 月と 7〜12 月）に、次の順で新しいファクターを判定する。
+1. test（既定は MaxEig のモザイク検定）で、残差に共通の動きがあるかを検定する（p ≤ alpha で「ある」）。
+2. 重みなしの回帰の残差から、固有ファクター（第 1 主成分）を作る（eigen_factor）。
+3. 続いているか：前の期間の固有ファクターとの |cos|（loading で）が threshold 以上か。
+4. 説明力：固有ファクターの exposure を足したときの R² の上昇が、既存の説明変数を 1 つ抜いたときの
+   R² の減少の中央値を超えるか（explanatory_gain。weights を渡せば重み付き）。
+   gain_from="current"（既定）はその期間の固有ファクター、"previous" は前の期間の固有ファクターの exposure を足す。
+   その期間の残差から選んだ方向は、ノイズだけでも R² を上げる（選び方の偏り）。"previous" なら偏りが無い。
+1、3、4 をすべて満たす期間を「重要」とする。最初の期間は 3 を判定できないので、重要にならない。
+回帰（test.regression）は、検定、固有ファクター、説明力で同じものを使う
+```
+
+フィールドと属性：
+
+```python
+threshold: float
+months: int = 6
+test: MosaicTest = field(default_factory=lambda: MosaicTest(statistic=MaxEig()))
+alpha: float = 0.05
+gain_from: str = "current"
+```
+
+#### `fit(y: Increment, exposure: Exposure, weights: TS | None = None) -> ScreenResult`
+
+（docstring なし）
+
+### `sphere_path(vectors: dict | pd.DataFrame) -> pd.DataFrame`
+
+```text
+方向（長さで割った loading）の並び → 球面の上の点（x, y, z）と、captured。
+vectors は {ラベル: 系列の名前を index にした Series}（並びは時間の順）か、系列 × ラベル の DataFrame。
+片方にしか無い系列は 0。符号は、前の方向との cos が 0 以上になるように順にそろえる。
+全部の方向を並べた行列（ラベル × 系列）の、平均を引かない主成分の上位 3 本に射影し、長さ 1 に直して球面に載せる。
+captured：もとの方向（長さ 1）のうち、3 本の主成分で表せる長さ（1 に近いほど、球面の上の角度が実際の角度に近い）
+```
+
 ## explore
 
 `tsmini/explore.py`
@@ -1115,6 +1279,15 @@ a × b : 本当の相関が 0 のときの、cross_corr の分散（ボラティ
 ```text
 行の系列と、lag 期前の列の系列の相関を描く。ax を返す。
 色が付くのは、本当の相関が 0 なら 95% の確率で収まる範囲から出たマスだけ（偶然でも、全体の約 5% は色が付く）
+```
+
+### `plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None)`
+
+```text
+方向（例：期間ごとの固有ファクターの loading）が時間とともにどう動くかを、球面の上の点と線で描く。ax を返す。
+方向を、全部の方向の主成分の上位 3 本に射影して長さ 1 に直したもの（screen.sphere_path）。
+近い点ほど方向が似ていて、線は時間の順。highlight のラベル（例：重要と判定した期間）はオレンジ。
+captured（主成分 3 本で表せる長さ）が 1 より小さいほど、球面の上の角度は実際の角度からずれる
 ```
 
 ## simulate

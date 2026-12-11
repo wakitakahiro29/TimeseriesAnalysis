@@ -150,3 +150,47 @@ def plot_lead_lag(x: TS, lag: int = 1):
     ax.set_ylabel("at t")
     ax.set_xlabel(f"at t \u2212 {lag}")
     return ax
+
+
+def plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None):
+    """方向（例：期間ごとの固有ファクターの loading）が時間とともにどう動くかを、球面の上の点と線で描く。ax を返す。
+    方向を、全部の方向の主成分の上位 3 本に射影して長さ 1 に直したもの（screen.sphere_path）。
+    近い点ほど方向が似ていて、線は時間の順。highlight のラベル（例：重要と判定した期間）はオレンジ。
+    captured（主成分 3 本で表せる長さ）が 1 より小さいほど、球面の上の角度は実際の角度からずれる"""
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+
+    from .screen import sphere_path
+    P = sphere_path(vectors)
+    xyz = P[["x", "y", "z"]].to_numpy()
+    fig = plt.figure(figsize=(6.4, 6.4), layout="constrained")
+    ax = fig.add_subplot(projection="3d")
+    u, v = np.meshgrid(np.linspace(0, 2 * np.pi, 37), np.linspace(0, np.pi, 19))
+    ax.plot_wireframe(np.cos(u) * np.sin(v), np.sin(u) * np.sin(v), np.cos(v), color=GRAY, alpha=0.2, lw=0.5)
+    for a, b in zip(xyz[:-1], xyz[1:]):                        # 隣の点を、球面の上の大円の弧で結ぶ
+        angle = np.arccos(np.clip(a @ b, -1, 1))
+        s = np.linspace(0, 1, 30)[:, None]
+        arc = a * np.ones_like(s) if angle < 1e-9 else (np.sin((1 - s) * angle) * a + np.sin(s * angle) * b) / np.sin(angle)
+        ax.plot(*arc.T, color=BLUE, lw=2)
+    marked = set() if highlight is None else set(highlight)
+    colors = [ORANGE if k in marked else BLUE for k in P.index]
+    ax.scatter(*xyz.T, s=60, c=colors, depthshade=False, edgecolors="white", linewidths=1.5, zorder=3)
+    center = xyz.mean(axis=0)
+    center = center / np.linalg.norm(center) if np.linalg.norm(center) > 1e-9 else np.array([1.0, 0, 0])
+    spread = max(np.arccos(np.clip(xyz @ center, -1, 1)).max(), 0.05)
+    for k, p in zip(P.index, xyz):                             # ラベルは、点の集まりの中心から外へずらす
+        out = p - (p @ center) * center
+        out = out / np.linalg.norm(out) if np.linalg.norm(out) > 1e-9 else np.cross(center, [0, 0, 1.0])
+        text = f"{k:%Y-%m}" if isinstance(k, pd.Timestamp) else str(k)
+        ax.text(*(p + 0.25 * spread * out), text, color="#191919", fontsize="small", ha="center", va="center", zorder=4)
+    ax.scatter(*xyz[0], s=160, facecolors="none", edgecolors="#191919", linewidths=1, depthshade=False)
+    ax.view_init(elev=np.degrees(np.arcsin(center[2])), azim=np.degrees(np.arctan2(center[1], center[0])))  # 集まりを正面に
+    ax.set_box_aspect((1, 1, 1))
+    ax.set_axis_off()
+    handles = [Line2D([], [], color=BLUE, lw=2, marker="o", label="direction (line: time order, ring: first)")]
+    if marked:
+        handles.append(Line2D([], [], color=ORANGE, lw=0, marker="o", label="highlighted"))
+    ax.legend(handles=handles, loc="upper left", frameon=False)
+    ax.set_title(f"direction on the unit sphere (top 3 principal axes, captured length ≥ {P['captured'].min():.2f})",
+                 loc="left", fontsize="medium")
+    return ax
