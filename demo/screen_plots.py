@@ -4,7 +4,8 @@
                               characteristic_corr, plot_characteristics, plot_exposure_vs, links)
 
 図の中の文字は、日本語フォントが無くても読めるように英語にする。
-どの関数も、FactorScreen().fit(...) の結果（ScreenResult）を受け取る。
+どの関数も、FactorScreen().fit(...) の結果（ScreenResult）を受け取る。status（red / amber / green）の色は、
+いつも文字と一緒に使う。
 期間をまたぐ線は、同じファクターが続いているときだけ結ぶ（links。その期間と前の期間がどちらも検定で有意で、
 前の期間との |cos| が min_cos 以上）。有意でない期間の固有ファクターはノイズの方向で、cos が小さければ別のファクター。"""
 
@@ -14,8 +15,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-BLUE, ORANGE, GRAY, INK = "#257de0", "#f47230", "#888888", "#191919"
-SHADE = "#fde3d6"                                              # 重要と判定した期間の背景（オレンジを薄くしたもの）
+BLUE, ORANGE, PURPLE, GRAY, INK, SLATE = "#257de0", "#f47230", "#8a5cd1", "#888888", "#191919", "#3d4a5c"
+STATUS = {"red": "#d93636", "amber": "#e8a317", "green": "#2f9e5a"}       # status の色（いつも文字と一緒に使う）
+TINT = {"red": "#fbdada", "amber": "#fcefd2", "green": "#e3f3e9"}          # status の背景
 
 
 def _clean(ax) -> None:
@@ -27,9 +29,10 @@ def _label(end) -> str:
     return f"{end:%Y-%m}" if isinstance(end, pd.Timestamp) else str(end)
 
 
-def _source(result) -> str:
-    """説明力を測った固有ファクターの期間（図の文字）"""
-    return "this period's" if getattr(result, "gain_from", "previous") == "current" else "last period's"
+def _status_handles():
+    from matplotlib.patches import Patch
+
+    return [Patch(color=STATUS[k], label=k) for k in STATUS]
 
 
 def _ns(result, end) -> str:
@@ -78,20 +81,35 @@ def _connected(ax, x, y, linked, sig, marker, ls, label, **kw):
 
 
 def plot_summary(result, alpha: float = 0.05, min_cos: float = 0.5):
-    """期間ごとの判定を、上から p 値、説明力、cos（参考）の 3 段で描く。重要と判定した期間は背景をオレンジにする。
-    有意でない期間の点は白抜きのグレー。説明力の線は、同じファクターが続いているとき（links）だけ結ぶ。alpha は FactorScreen に渡した値（線を引く位置）。
-    min_cos は cos の段に線で描く。axes を返す"""
+    """期間ごとの判定を描く。上から status（red / amber / green）、p 値、説明力、cos の 4 段。
+    説明力は、前の期間の固有ファクター（青）と、その期間の固有ファクター（紫）を足したときの R² の上昇と、既存の説明変数を
+    抜いたときの減少の中央値（グレー）。red は青が、amber は紫がグレーを超えた期間（amber は有意も要る）。
+    有意でない期間の点は白抜きのグレー。線は、同じファクターが続いているとき（links）だけ結ぶ。
+    alpha は FactorScreen に渡した値、min_cos は cos の段に引く線。axes を返す"""
     t = result.table
     x = np.arange(len(t))
-    fig, axes = plt.subplots(3, 1, figsize=(9, 7), sharex=True, layout="constrained")
-    for ax in axes:
+    fig, axes = plt.subplots(4, 1, figsize=(9, 8.2), sharex=True, layout="constrained",
+                             gridspec_kw={"height_ratios": [0.35, 1, 1.2, 1]})
+    status = t["status"].to_numpy()
+    for ax in axes[1:]:
         _clean(ax)
-        for i in x[t["important"].to_numpy()]:
-            ax.axvspan(i - 0.45, i + 0.45, color=SHADE, lw=0, zorder=0)
+        for i in x:
+            if status[i] != "green":
+                ax.axvspan(i - 0.45, i + 0.45, color=TINT[status[i]], lw=0, zorder=0)
+
+    ax = axes[0]
+    for i in x:
+        ax.add_patch(plt.Rectangle((i - 0.45, 0), 0.9, 1, color=STATUS[status[i]], lw=0))
+        ax.text(i, 0.5, status[i].upper(), ha="center", va="center", color="white", fontsize="small", fontweight="bold")
+    ax.set_ylim(0, 1)
+    ax.set_yticks([])
+    ax.spines[:].set_visible(False)
+    ax.tick_params(length=0)
+    ax.set_title("status", loc="left", fontsize="medium")
 
     sig = t["significant"].to_numpy(bool)
-    ax = axes[0]
-    _points(ax, x, t["pvalue"].to_numpy(float), sig, BLUE)
+    ax = axes[1]
+    _points(ax, x, t["pvalue"].to_numpy(float), sig, SLATE)
     ax.set_yscale("log")
     ax.axhline(alpha, color=GRAY, lw=1, ls="--")
     ax.text(x[-1] + 0.5, alpha, f"alpha = {alpha:g}", color=GRAY, va="bottom", ha="right", fontsize="small")
@@ -99,27 +117,30 @@ def plot_summary(result, alpha: float = 0.05, min_cos: float = 0.5):
     ax.legend(handles=[_not_significant_handle()], loc="upper left", frameon=False, fontsize="small")
     ax.set_title("1. test: is there a common factor in the residuals? (below the line = yes)", loc="left", fontsize="medium")
 
-    ax = axes[1]
+    ax = axes[2]
     linked = _linked(result, min_cos)
-    handles = [_connected(ax, x, t["gain"].to_numpy(float) * 100, linked, sig, color=ORANGE, lw=2, ms=8, marker="o", ls="-",
-                          zorder=3, label=f"R² gain from {_source(result)} factor"),
+    handles = [_connected(ax, x, t["gain_previous"].to_numpy(float) * 100, linked, sig, color=BLUE, lw=2, ms=8,
+                          marker="o", ls="-", zorder=4, label="gain: last period's factor (red)"),
+               _connected(ax, x, t["gain_current"].to_numpy(float) * 100, linked, sig, color=PURPLE, lw=1.5, ms=7,
+                          marker="D", ls="-", zorder=3, label="gain: this period's factor (amber)"),
                _connected(ax, x, t["median_drop"].to_numpy(float) * 100, linked, sig, color=GRAY, lw=1, ms=6, marker="s",
-                          ls="--", zorder=2, label="median R² drop of existing factors")]
-    ax.set_ylim(0, np.nanmax(t[["gain", "median_drop"]].to_numpy(float)) * 100 * 1.45)   # 凡例の場所を空ける
+                          ls="--", zorder=2, label="median drop of existing factors")]
+    top = np.nanmax(t[["gain_previous", "gain_current", "median_drop"]].to_numpy(float)) * 100
+    ax.set_ylim(0, top * 1.5)                                   # 凡例の場所を空ける
     ax.set_ylabel("R² (%)")
     ax.legend(handles=handles, loc="upper left", frameon=False, fontsize="small", ncols=2)
-    ax.set_title(f"2. materiality: does {_source(result)} factor beat the median drop?", loc="left", fontsize="medium")
+    ax.set_title("2. materiality: R² gain vs the median drop of existing factors", loc="left", fontsize="medium")
 
-    ax = axes[2]
-    _points(ax, x, t["cos"].to_numpy(float), sig, BLUE)
+    ax = axes[3]
+    _points(ax, x, t["cos"].to_numpy(float), sig, SLATE)
     ax.axhline(min_cos, color=GRAY, lw=1, ls="--")
     ax.text(x[-1] + 0.5, min_cos, f"min_cos = {min_cos:g}", color=GRAY, va="bottom", ha="right", fontsize="small")
     ax.set_ylim(0, 1.05)
     ax.set_ylabel("|cos| with previous")
-    ax.set_title("reference: same factor as the previous period? (above the line = lines are connected)",
+    ax.set_title("3. same factor as the previous period? (above the line = lines are connected)",
                  loc="left", fontsize="medium")
     ax.set_xticks(x, [_label(e) for e in t.index])
-    ax.set_xlabel("period end (shaded: important; lines connect only significant periods of the same factor)")
+    ax.set_xlabel("period end (lines connect only significant periods of the same factor)")
     return axes
 
 
@@ -150,28 +171,30 @@ def plot_nulls(result, ncols: int = 4):
 
 
 def plot_gain(result, end, ax=None):
-    """ある期間の説明力：比べた説明変数を 1 つ抜いたときの R² の減少（青）と、新しいファクターを足したときの
-    R² の上昇（オレンジ。FactorScreen の gain_from の期間の固有ファクターを足す）を横棒で並べ、減少の中央値を破線で描く。ax を返す"""
-    if end not in result.drops.index:
-        raise ValueError(f"{end} は説明力を比べた期間ではありません（最初の期間など）")
+    """ある期間の説明力：比べた説明変数を 1 つ抜いたときの R² の減少（グレー）と、前の期間の固有ファクター（青）と
+    その期間の固有ファクター（紫）を足したときの R² の上昇を横棒で並べ、減少の中央値を破線で描く。ax を返す"""
     drops = result.drops.loc[end].sort_values() * 100
-    gain = result.table.loc[end, "gain"] * 100
-    median = result.table.loc[end, "median_drop"] * 100
-    names = [f"without {k}" for k in drops.index] + [f"with {_source(result)} factor"]
-    values = [*drops.to_numpy(), gain]
+    row = result.table.loc[end]
+    median = row["median_drop"] * 100
+    names = [f"without {k}" for k in drops.index]
+    values = list(drops.to_numpy())
+    colors = ["#b5bcc4"] * len(drops)
+    if np.isfinite(row["gain_previous"]):
+        names, values, colors = names + ["with last period's factor"], values + [row["gain_previous"] * 100], colors + [BLUE]
+    names, values, colors = names + ["with this period's factor"], values + [row["gain_current"] * 100], colors + [PURPLE]
     if ax is None:
         _, ax = plt.subplots(figsize=(7, 0.45 * len(names) + 1.2), layout="constrained")
     _clean(ax)
     y = np.arange(len(names))
-    ax.barh(y, values, color=[BLUE] * len(drops) + [ORANGE], height=0.6)
+    ax.barh(y, values, color=colors, height=0.6)
     for yi, v in zip(y, values):
         ax.text(v, yi, f" {v:.2f}%", va="center", ha="left", color=INK, fontsize="small")
-    ax.axvline(median, color=GRAY, lw=1, ls="--")
+    ax.axvline(median, color=INK, lw=1, ls="--")
     ax.set_yticks(y, names)
     ax.set_xlim(0, max(values) * 1.25)
-    ax.set_xlabel("change in R² (%): drop (blue) / gain (orange)")
-    ax.set_title(f"{_label(end)}: explanatory power (dashed: median drop = {median:.2f}%)" + _ns(result, end),
-                 loc="left", fontsize="medium")
+    ax.set_xlabel("change in R² (%)")
+    ax.set_title(f"{_label(end)} [{row['status'].upper()}]: explanatory power (dashed: median drop = {median:.2f}%)"
+                 + _ns(result, end), loc="left", fontsize="medium")
     return ax
 
 
@@ -194,7 +217,7 @@ def plot_top_loadings(result, end, n: int = 15, ax=None):
 def plot_eigen_returns(result, min_cos: float = 0.5, ax=None):
     """検定で有意な期間の、固有ファクターの return の累積を描く。同じファクターが続いているとき（links）は
     前の期間につないで累積し（符号は前の期間にそろえてある）、そうでなければ線を切って 0 から始める。
-    有意でない期間は描かない。重要と判定した期間はオレンジ。ax を返す"""
+    有意でない期間は描かない。線の色はその期間の status。ax を返す"""
     if ax is None:
         _, ax = plt.subplots(figsize=(9, 3.2), layout="constrained")
     _clean(ax)
@@ -205,13 +228,13 @@ def plot_eigen_returns(result, min_cos: float = 0.5, ax=None):
         if not t.loc[end, "significant"]:
             continue
         path = (level if linked[end] else 0.0) + f.returns.cumsum()
-        important = t.loc[end, "important"]
-        ax.plot(path.index, path, color=ORANGE if important else BLUE, lw=2 if important else 1.2)
+        ax.plot(path.index, path, color=STATUS[t.loc[end, "status"]], lw=1.8)
         level = path.iloc[-1]
     ax.axhline(0, color=GRAY, lw=1)
     ax.set_xlim(t["start"].iloc[0], t.index[-1])
     ax.set_ylabel("cumulative f (standardized)")
-    ax.set_title("eigen factor returns of significant periods (orange: important; a new line starts at 0 "
+    ax.legend(handles=_status_handles(), loc="upper left", frameon=False, fontsize="small", ncols=3)
+    ax.set_title("eigen factor returns of significant periods (color: status; a new line starts at 0 "
                  "when the factor changes)", loc="left", fontsize="medium")
     return ax
 
@@ -224,8 +247,8 @@ def characteristic_corr(result, characteristics: pd.DataFrame) -> pd.DataFrame:
 
 
 def plot_characteristics(result, characteristics: pd.DataFrame, ax=None):
-    """characteristic_corr を、期間 × 特性 のヒートマップに描く（濃いほど相関が大きい）。重要と判定した期間の
-    ラベルはオレンジ、検定で有意でない期間のラベルはグレーで (n.s.) を付ける。ax を返す"""
+    """characteristic_corr を、期間 × 特性 のヒートマップに描く（濃いほど相関が大きい）。期間のラベルには
+    status を付け（red と amber は色も）、検定で有意でない期間はグレーで (n.s.) を付ける。ax を返す"""
     from matplotlib.colors import LinearSegmentedColormap
 
     C = characteristic_corr(result, characteristics)
@@ -237,9 +260,10 @@ def plot_characteristics(result, characteristics: pd.DataFrame, ax=None):
         ax.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize="small", color="white" if v > 0.55 else INK)
     ax.set_xticks(range(C.shape[1]), C.columns)
     t = result.table.reindex(C.index)
-    ax.set_yticks(range(len(C)), [_label(e) + ("" if sig else " (n.s.)") for e, sig in zip(C.index, t["significant"])])
-    for tick, imp, sig in zip(ax.get_yticklabels(), t["important"], t["significant"]):
-        tick.set_color(ORANGE if imp else INK if sig else GRAY)
+    ax.set_yticks(range(len(C)), [f"{_label(e)} {st}" + ("" if sig else " (n.s.)")
+                                  for e, st, sig in zip(C.index, t["status"], t["significant"])])
+    for tick, st, sig in zip(ax.get_yticklabels(), t["status"], t["significant"]):
+        tick.set_color(STATUS[st] if st != "green" else INK if sig else GRAY)
     ax.tick_params(length=0)
     ax.spines[:].set_visible(False)
     ax.set_title("|corr| of the eigen factor's exposure with candidate characteristics", loc="left", fontsize="medium")

@@ -1,6 +1,6 @@
 """新しいファクターの判定：期間ごとに、残差に共通の動き（足りないファクター）があるかをモザイク検定で調べ、
 あればその動きを固有ファクター（残差の第 1 主成分）として取り出す。固有ファクター（既定は前の期間のもの）が、
-この期間の説明力を既存の説明変数並みに上げるかで、重要かを判定する。"""
+この期間の説明力を既存の説明変数並みに上げるかで重要かを判定し、red / amber / green の 3 段階に分ける。"""
 
 from __future__ import annotations
 
@@ -107,6 +107,13 @@ def explanatory_gain(y: Increment, exposure: Exposure, new: pd.Series, weights: 
     説明変数は、1 つあたりの R² の減少が小さいので、全部の中央値は小さくなりやすい。全系列に効くスタイルだけと
     比べれば、「典型的なスタイルと同じくらい説明するか」になる。
     weights（例：時価総額の平方根）は、exposure と同じく期間の初めに分かっていた値"""
+    gains, drops = _gains(y, exposure, [new], weights, regression, compare_with)
+    return ExplanatoryGain(gain=gains[0], drops=drops)
+
+
+def _gains(y: Increment, exposure: Exposure, news: list, weights: TS | None, regression: CrossSectionalRegression,
+           compare_with) -> tuple[list[float], pd.Series]:
+    """explanatory_gain を、いくつかの新しいファクター（None は NaN）についてまとめて測る。抜いたときの減少は 1 回だけ"""
     compare = list(exposure.factors) if compare_with is None else list(compare_with)
     unknown = [k for k in compare if k not in exposure.factors]
     if unknown or not compare:
@@ -128,15 +135,20 @@ def explanatory_gain(y: Increment, exposure: Exposure, new: pd.Series, weights: 
             raise ValueError("説明変数を変えた回帰で、回帰できない時点があります")
         return float(sse[done].sum() / sst)
 
-    x = np.broadcast_to(new.reindex(names, fill_value=0.0).to_numpy(float), R.shape)[:, :, None]
-    gain = loss(base) - loss(_sse(regression, R, np.concatenate([Z, x], axis=2), W, ok, [*factors, None]))
+    gains = []
+    for new in news:
+        if new is None:
+            gains.append(np.nan)
+            continue
+        x = np.broadcast_to(new.reindex(names, fill_value=0.0).to_numpy(float), R.shape)[:, :, None]
+        gains.append(loss(base) - loss(_sse(regression, R, np.concatenate([Z, x], axis=2), W, ok, [*factors, None])))
     drops = {}
     for j, k in enumerate(factors):
         if k not in compare:                                   # 定数項も、ここで外れる
             continue
         reg = replace(regression, first=tuple(f for f in regression.first if f != k))
         drops[k] = loss(_sse(reg, R, np.delete(Z, j, axis=2), W, ok, [f for f in factors if f != k])) - loss(base)
-    return ExplanatoryGain(gain=gain, drops=pd.Series(drops))
+    return gains, pd.Series(drops)
 
 
 # ============================================================
@@ -146,9 +158,9 @@ def explanatory_gain(y: Increment, exposure: Exposure, new: pd.Series, weights: 
 @dataclass(frozen=True)
 class ScreenResult:
     """FactorScreen の結果。table の行は期間（index は期間の最後の日）"""
-    table: pd.DataFrame                                        # 期間ごとの p 値と有意か、固有ファクター、cos、説明力と判定
+    table: pd.DataFrame                                        # 期間ごとの p 値と有意か、固有ファクター、cos、説明力、判定と status
     factors: dict                                              # 期間の最後の日 → EigenFactor（符号は前の期間にそろえてある）
-    drops: pd.DataFrame                                        # 期間 × 比べた説明変数：抜いたときの R² の減少（比べた期間だけ）
+    drops: pd.DataFrame                                        # 期間 × 比べた説明変数：抜いたときの R² の減少
     tests: dict = field(default_factory=dict)                  # 期間の最後の日 → 検定の結果 TestResult（null 分布も）
     gain_from: str = "previous"                                # 説明力をどの期間の固有ファクターで測ったか
 
@@ -165,21 +177,26 @@ class ScreenResult:
 
 @dataclass(frozen=True, repr=False)
 class FactorScreen(Estimator):
-    """months か月ごと（暦の上で 1 年を割った期間。6 なら 1〜6 月と 7〜12 月）に、次の順で新しいファクターを判定する。
-    1. test（既定は MaxEig のモザイク検定）で、残差に共通の動きがあるかを検定する（p ≤ alpha で「ある」）。
-    2. 重みなしの回帰の残差から、固有ファクター（第 1 主成分）を作る（eigen_factor）。
-    3. 説明力：固有ファクターの exposure を足したときの、その期間の R² の上昇が、既存の説明変数を
-       1 つ抜いたときの R² の減少の中央値を超えるか（explanatory_gain。weights を渡せば重み付き）。
+    """months か月ごと（暦の上で 1 年を割った期間。6 なら 1〜6 月と 7〜12 月）に、新しいファクターを調べる。
+    1. 検定：test（既定は MaxEig のモザイク検定）で、残差に共通の動きがあるか（p ≤ alpha で significant）。
+    2. 固有ファクター：重みなしの回帰の残差の第 1 主成分（eigen_factor）。符号は前の期間にそろえる。
+    3. 説明力（explanatory_gain。weights を渡せば重み付き）：固有ファクターの exposure を足したときのその期間の
+       R² の上昇を、既存の説明変数を 1 つ抜いたときの R² の減少の中央値（median_drop）と比べる。
        compare_with：中央値を取る説明変数の名前（既定の None は全部。例：スタイルだけ）。
-    4. 続いているか（threshold を渡したときだけ）：前の期間の固有ファクターとの |cos|（loading で）が threshold 以上か。
-    1、3、4 を満たす期間を「重要」とする。説明力をどの期間の固有ファクターで測るかで、2 つの方法がある。
-    gain_from="previous"（既定）：前の期間の固有ファクターを足す。「前の期間に見つけたファクターをモデルに入れていたら、
-       この期間に既存の説明変数並みに効いたか」で、続いていることと大きいことを一緒に見る（threshold は要らない）。
-       方向を選ぶ偏りが無い代わりに、方向の推定のずれの分（およそ cos² 倍）だけ上昇が小さく出る。
-    gain_from="current"：その期間の固有ファクターを足す。推定のずれによる目減りは無いが、その期間の残差から選んだ
-       方向はノイズでも R² を上げるので、1 の検定が偏りの対策になる。1 期だけの動きも上昇が大きいので、
-       続いているかを 4 で見る（threshold が必須）。最初の期間の説明力も測れる。
-    どちらも最初の期間は前の期間が無いので、重要にならない。cos は table に出す。
+       gain_previous は前の期間の固有ファクター、gain_current はその期間の固有ファクターを足したときの上昇。
+    重要（important）の判定は、どちらの上昇で測るかで 2 つの方法がある。
+    gain_from="previous"（既定）：gain_previous > median_drop。「前の期間に見つけたファクターをモデルに入れていたら、
+       この期間に既存の説明変数並みに効いたか」で、続いていることと大きいことを一緒に見る。方向を選ぶ偏りが無いので、
+       検定には頼らない。方向の推定のずれの分（およそ cos² 倍）だけ上昇が小さく出る。
+    gain_from="current"：significant かつ 前の期間との |cos| ≥ threshold かつ gain_current > median_drop。
+       その期間の残差から選んだ方向はノイズでも R² を上げるので検定が偏りの対策になり、1 期だけの動きも上昇が
+       大きいので続いているかを cos で見る（threshold が必須）。
+    threshold を渡すと、previous でも |cos| ≥ threshold を足す。最初の期間は前の期間が無いので、重要にならない。
+    status（モデルの監視向けの 3 段階）：
+       red：重要。続いていて大きい、足りないファクターがある
+       amber：red ではないが、significant かつ gain_current > median_drop。既存の説明変数並みの大きさの共通の動きが
+          この期間に出てきた（新しいファクターか、1 期だけの動き）。次の期間を見る
+       green：それ以外（共通の動きが無いか、あっても小さい）
     回帰（test.regression）は、検定、固有ファクター、説明力で同じものを使う"""
     months: int = 6
     test: MosaicTest = field(default_factory=lambda: MosaicTest(statistic=MaxEig()))
@@ -217,17 +234,21 @@ class FactorScreen(Estimator):
                 common = prev.loading.index.intersection(ef.loading.index)
                 if prev.loading[common] @ ef.loading[common] < 0:                # 符号を前の期間にそろえる
                     ef = EigenFactor(-ef.loading, -ef.exposure, -ef.returns, ef.share)
-            source = ef if self.gain_from == "current" else prev
-            g = None if source is None else explanatory_gain(part, exposure, source.exposure, weights,
-                                                             self.test.regression, self.compare_with)
+            (g_prev, g_cur), d = _gains(part, exposure, [None if prev is None else prev.exposure, ef.exposure], weights,
+                                        self.test.regression, self.compare_with)
+            median = float(d.median())
+            significant = bool(res.pvalue <= self.alpha)
             lasting = prev is not None and (self.threshold is None or cos >= self.threshold)
+            if self.gain_from == "previous":
+                important = bool(lasting and g_prev > median)
+            else:
+                important = bool(lasting and significant and g_cur > median)
+            status = "red" if important else "amber" if significant and g_cur > median else "green"
             rows[end] = {"start": part.data.index[0], "days": len(part.data), "pvalue": res.pvalue,
-                         "significant": bool(res.pvalue <= self.alpha), "share": ef.share, "n_effective": ef.n_effective, "cos": cos,
-                         "gain": np.nan if g is None else g.gain, "median_drop": np.nan if g is None else g.median_drop,
-                         "important": bool(g is not None and res.pvalue <= self.alpha and lasting and g.material)}
-            factors[end], tests[end], prev = ef, res, ef
-            if g is not None:
-                drops[end] = g.drops
+                         "significant": significant, "share": ef.share, "n_effective": ef.n_effective, "cos": cos,
+                         "gain_previous": g_prev, "gain_current": g_cur, "median_drop": median,
+                         "important": important, "status": status}
+            factors[end], tests[end], drops[end], prev = ef, res, d, ef
         return ScreenResult(table=pd.DataFrame(rows).T.infer_objects().rename_axis("end"), factors=factors,
                             drops=pd.DataFrame(drops).T.rename_axis("end"), tests=tests, gain_from=self.gain_from)
 

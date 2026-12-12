@@ -73,50 +73,56 @@ def test_explanatory_gain():
 
 
 def test_factor_screen():
-    """続く足りないファクターがあれば、2 期目から重要。無いときと、1 期だけの動きは重要ではない"""
+    """続く足りないファクターがあれば、出てきた期間は amber、2 期目から red（重要）。無いときは green。
+    1 期だけの動きは amber で、重要にはならない"""
     test = MosaicTest(statistic=MaxEig(), n_perm=19, regression=REG)
-    res = FactorScreen(test=test).fit(*make(missing=0.3)[:2])
+    y, exposure = make(missing=0.3)[:2]
+    res = FactorScreen(test=test).fit(y, exposure)
     t = res.table
     assert list(t.index.month) == [6, 12, 6, 12] and t["days"].sum() == 504
-    assert not t["important"].iloc[0] and np.isnan(t[["cos", "gain", "median_drop"]].iloc[0]).all()
+    assert not t["important"].iloc[0] and np.isnan(t[["cos", "gain_previous"]].iloc[0]).all()
     assert t["important"].iloc[1:].all() and len(res.important) == 3
+    assert list(t["status"]) == ["amber", "red", "red", "red"]
     assert (t["pvalue"] == 1 / 20).all() and t["significant"].all() and (t["cos"].iloc[1:] > 0.8).all()
-    assert list(res.drops.columns) == ["x0", "x1", "I0", "I1", "I2", "I3", "I4"] and list(res.drops.index) == list(t.index[1:])
+    assert (t["gain_current"].iloc[1:] > t["gain_previous"].iloc[1:]).all()   # 前期の方向は推定のずれの分だけ小さい
+    assert list(res.drops.columns) == ["x0", "x1", "I0", "I1", "I2", "I3", "I4"] and list(res.drops.index) == list(t.index)
+    assert np.allclose(res.drops.median(axis=1), t["median_drop"])
     assert set(res.factors) == set(t.index) and set(res.tests) == set(t.index)
     assert all(len(r.null) == 19 and r.pvalue == t.loc[e, "pvalue"] for e, r in res.tests.items())
     v = [f.loading for f in res.factors.values()]
     assert all(v[i] @ v[i + 1] > 0 for i in range(3))                     # 符号は前の期間にそろえる
     assert res.loadings.shape == (60, 4) and np.allclose(res.loadings.iloc[:, 0], v[0])
-    # 説明力は前の期間の固有ファクターで測る
+    # 説明力は explanatory_gain と同じ（前の期間と、その期間の固有ファクター）
     end = t.index[2]
-    y, exposure = make(missing=0.3)[:2]
     part = y._new(y.data[y.data.index.year * 12 + (y.data.index.month - 1) // 6 * 6 == end.year * 12 + (end.month - 1) // 6 * 6])
     g = explanatory_gain(part, exposure, res.factors[t.index[1]].exposure, regression=REG)
-    assert np.isclose(g.gain, t.loc[end, "gain"]) and np.isclose(g.median_drop, t.loc[end, "median_drop"])
+    assert np.isclose(g.gain, t.loc[end, "gain_previous"]) and np.isclose(g.median_drop, t.loc[end, "median_drop"])
+    assert np.isclose(explanatory_gain(part, exposure, res.factors[end].exposure, regression=REG).gain, t.loc[end, "gain_current"])
     null = FactorScreen(test=test).fit(*make(seed=1)[:2])
     assert (null.table["significant"] == (null.table["pvalue"] <= 0.05)).all()
     assert not null.table["important"].any() and (null.table["cos"].iloc[1:] < 0.5).all()
+    assert (null.table["status"] == "green").all()
     once = FactorScreen(test=test).fit(*make(missing=0.3, only=1)[:2])  # 2 期目だけの動き
-    assert once.table["pvalue"].iloc[1] == 1 / 20 and not once.table["important"].any()
+    assert list(once.table["status"]) == ["green", "amber", "green", "green"] and not once.table["important"].any()
     with pytest.raises(ValueError, match="months"):
         FactorScreen(months=5)
-    # 今期の方向で測る：最初の期間も説明力を測れ、上昇は前期の方向より大きい。続いているかは threshold で見る
-    cur = FactorScreen(test=test, gain_from="current", threshold=0.5).fit(*make(missing=0.3)[:2])
+    # 今期の方向で測る：検定と、続いているか（threshold）も要る
+    cur = FactorScreen(test=test, gain_from="current", threshold=0.5).fit(y, exposure)
     assert cur.gain_from == "current" and res.gain_from == "previous"
-    assert not np.isnan(cur.table["gain"].iloc[0]) and len(cur.drops) == 4
-    assert (cur.table["gain"].iloc[1:] > t["gain"].iloc[1:]).all()
-    assert list(cur.table["important"]) == [False, True, True, True]
+    assert list(cur.table["status"]) == ["amber", "red", "red", "red"]
     once_cur = FactorScreen(test=test, gain_from="current", threshold=0.5).fit(*make(missing=0.3, only=1)[:2])
-    assert once_cur.table["gain"].iloc[1] > once_cur.table["median_drop"].iloc[1]   # 1 期だけでも上昇は大きい
-    assert not once_cur.table["important"].any()                                     # 続いていないので重要ではない
+    assert once_cur.table["gain_current"].iloc[1] > once_cur.table["median_drop"].iloc[1]   # 1 期だけでも上昇は大きい
+    assert not once_cur.table["important"].any()                                             # 続いていないので重要ではない
+    strict = FactorScreen(test=test, threshold=0.99).fit(y, exposure)    # previous でも cos の条件を足せる
+    assert not strict.table["important"].any() and (strict.table["status"] == "amber").all()
     with pytest.raises(ValueError, match="threshold"):
         FactorScreen(gain_from="current")
     with pytest.raises(ValueError, match="gain_from"):
         FactorScreen(gain_from="next")
     with pytest.raises(ValueError, match="threshold"):
         FactorScreen(threshold=1.5)
-    styles = FactorScreen(test=test, compare_with=["x0", "x1"]).fit(*make(missing=0.3)[:2])
-    assert list(styles.drops.columns) == ["x0", "x1"] and (styles.table["median_drop"] > t["median_drop"]).iloc[1:].all()
+    styles = FactorScreen(test=test, compare_with=["x0", "x1"]).fit(y, exposure)
+    assert list(styles.drops.columns) == ["x0", "x1"] and (styles.table["median_drop"] > t["median_drop"]).all()
     assert repr(FactorScreen(compare_with=["x0"])).count("compare_with=('x0',)") == 1
     with pytest.raises(TypeError, match="tuple"):
         FactorScreen(compare_with="x0")
