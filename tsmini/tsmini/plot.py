@@ -152,7 +152,7 @@ def plot_lead_lag(x: TS, lag: int = 1):
     return ax
 
 
-def _sphere_labels(fig, ax, xyz: np.ndarray, texts: list[str]) -> None:
+def _sphere_labels(fig, ax, xyz: np.ndarray, texts: list[str], colors: list[str]) -> None:
     """点のラベルを、画面の上で点の集まりの外側に置く。重なるラベルは上下にずらし、点と細い線で結ぶ"""
     from matplotlib.lines import Line2D
     from mpl_toolkits.mplot3d import proj3d
@@ -168,7 +168,7 @@ def _sphere_labels(fig, ax, xyz: np.ndarray, texts: list[str]) -> None:
         out = out / np.linalg.norm(out) if np.linalg.norm(out) > 1 else np.array([1.0, 0.0])
         side = 1.0 if out[0] >= 0 else -1.0
         anchor = pts[i] + 14 * out + np.array([6 * side, 0])
-        t = fig.text(0, 0, texts[i], color="#191919", fontsize="small", va="center", ha="left" if side > 0 else "right")
+        t = fig.text(0, 0, texts[i], color=colors[i], fontsize="small", va="center", ha="left" if side > 0 else "right")
         for shift in [0, *[s * k for k in range(1, 40) for s in (-1, 1)]]:
             t.set_position(to_fig.transform(anchor + [0, shift * 7]))
             box = t.get_window_extent(renderer).expanded(1.05, 1.2)
@@ -181,11 +181,13 @@ def _sphere_labels(fig, ax, xyz: np.ndarray, texts: list[str]) -> None:
             fig.add_artist(Line2D([start[0], end[0]], [start[1], end[1]], color=GRAY, lw=0.6, zorder=1))
 
 
-def plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None, connect: list | None = None):
+def plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None, connect: list | None = None,
+                     dim: list | None = None):
     """方向（例：期間ごとの固有ファクターの loading）が時間とともにどう動くかを、球面の上の点と線で描く。ax を返す。
     方向を、全部の方向の主成分の上位 3 本に射影して長さ 1 に直したもの（screen.sphere_path）。
     近い点ほど方向が似ていて、線は時間の順。highlight のラベル（例：重要と判定した期間）はオレンジ。
-    connect を渡すと、そのラベルの点どうしが隣り合うときだけ線で結ぶ（例：検定で有意な期間。既定の None は全部）。
+    connect を渡すと、そのラベルの点だけを前の点と線で結ぶ（例：同じファクターが続いている期間。既定の None は全部）。
+    dim のラベルの点は、白抜きのグレーで目立たせない（例：検定で有意でない期間）。
     captured（主成分 3 本で表せる長さ）が 1 より小さいほど、球面の上の角度は実際の角度からずれる"""
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
@@ -199,25 +201,34 @@ def plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None
     ax.plot_wireframe(np.cos(u) * np.sin(v), np.sin(u) * np.sin(v), np.cos(v), color=GRAY, alpha=0.2, lw=0.5)
     linked = set(P.index) if connect is None else set(connect)
     for i, (a, b) in enumerate(zip(xyz[:-1], xyz[1:])):        # 隣の点を、球面の上の大円の弧で結ぶ
-        if P.index[i] not in linked or P.index[i + 1] not in linked:
+        if P.index[i + 1] not in linked:
             continue
         angle = np.arccos(np.clip(a @ b, -1, 1))
         s = np.linspace(0, 1, 30)[:, None]
         arc = a * np.ones_like(s) if angle < 1e-9 else (np.sin((1 - s) * angle) * a + np.sin(s * angle) * b) / np.sin(angle)
         ax.plot(*arc.T, color=BLUE, lw=2)
     marked = set() if highlight is None else set(highlight)
+    faint = np.isin(P.index, [] if dim is None else list(dim))
     colors = [ORANGE if k in marked else BLUE for k in P.index]
-    ax.scatter(*xyz.T, s=60, c=colors, depthshade=False, edgecolors="white", linewidths=1.5, zorder=3)
+    if (~faint).any():
+        ax.scatter(*xyz[~faint].T, s=60, c=[c for c, f in zip(colors, faint) if not f], depthshade=False,
+                   edgecolors="white", linewidths=1.5, zorder=3)
+    if faint.any():
+        ax.scatter(*xyz[faint].T, s=50, facecolors="white", edgecolors=GRAY, linewidths=1.5, depthshade=False, zorder=3)
     center = xyz.mean(axis=0)
     center = center / np.linalg.norm(center) if np.linalg.norm(center) > 1e-9 else np.array([1.0, 0, 0])
     ax.scatter(*xyz[0], s=160, facecolors="none", edgecolors="#191919", linewidths=1, depthshade=False)
     ax.view_init(elev=np.degrees(np.arcsin(center[2])), azim=np.degrees(np.arctan2(center[1], center[0])))  # 集まりを正面に
     ax.set_box_aspect((1, 1, 1))
     ax.set_axis_off()
-    _sphere_labels(fig, ax, xyz, [f"{k:%Y-%m}" if isinstance(k, pd.Timestamp) else str(k) for k in P.index])
+    _sphere_labels(fig, ax, xyz, [f"{k:%Y-%m}" if isinstance(k, pd.Timestamp) else str(k) for k in P.index],
+                   [GRAY if f else "#191919" for f in faint])
     handles = [Line2D([], [], color=BLUE, lw=2, marker="o", label="direction (line: time order, ring: first)")]
     if marked:
         handles.append(Line2D([], [], color=ORANGE, lw=0, marker="o", label="highlighted"))
+    if faint.any():
+        handles.append(Line2D([], [], color=GRAY, lw=0, marker="o", markerfacecolor="white", markeredgewidth=1.5,
+                              label="dimmed"))
     ax.legend(handles=handles, loc="upper left", frameon=False)
     ax.set_title(f"direction on the unit sphere (top 3 principal axes, captured length ≥ {P['captured'].min():.2f})",
                  loc="left", fontsize="medium")

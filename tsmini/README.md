@@ -352,8 +352,7 @@ res.important      # 重要と判定した期間
 res.factors[end]   # その期間の固有ファクター（loading、exposure、returns、share）
 res.drops          # 期間 × compare_with の説明変数：抜いたときの R² の減少
 res.tests[end]     # その期間の検定の結果（null 分布を含む）
-significant = list(res.table.index[res.table["significant"]])       # 検定で有意な期間
-plot_sphere_path(res.loadings, highlight=list(res.important.index), connect=significant)   # 方向の動きを球面に描く
+plot_sphere_path(res.loadings, highlight=list(res.important.index))   # 方向の動きを球面に描く
 ```
 
 1. **検定**：その期間で `test`（既定は `MaxEig` のモザイク検定）をし、p ≤ `alpha`（既定 0.05）なら「共通の動きがある」とします。
@@ -366,8 +365,8 @@ plot_sphere_path(res.loadings, highlight=list(res.important.index), connect=sign
 - **推定のノイズの分だけ厳しい**：既存の説明変数の exposure は分かっていますが、新しいファクターの方向は前の期間からの推定です。方向が cos だけずれると、説明力はおよそ cos² 倍に縮みます。同じファクターを 2 回推定しても cos は 1 にならず、上の模擬データで、個別分散の 1% の足りないファクターが続くとき、隣の期間の |cos| は平均 0.53、前の期間の方向での上昇は 0.32%（その期間の方向では 1.00%）でした。ノイズだけの方向どうしの |cos| は、およそ 1/√（実質の銘柄数）で、2000 銘柄なら 0.02 程度です。
 - **比べる説明変数（`compare_with`）**：業種 dummy 1 つが効くのは一部の銘柄だけなので、全銘柄の R² で見ると、1 つあたりの減少は小さくなります（上の模擬データで、全部の中央値は 0.25%、スタイルだけの中央値は 3.3%）。業種が多いと、全部の中央値は業種の減少になり、全銘柄に効く新しいファクターに有利な比べ方になります。全銘柄に効くスタイルだけを挙げると、「典型的なスタイルと同じくらい説明するか」という基準になります。抜く回帰の数も減るので、速くなります。
 - **時間**：説明力は、比べる説明変数の数 ＋ 2 回の回帰をします。2000 銘柄、説明変数 70 を全部と比べると、126 日で 1 期間に 1〜2 分です。
-- **球面の図（`plot_sphere_path`、`sphere_path`）**：期間ごとの loading（長さ 1）を、全部の loading の主成分の上位 3 本に射影し、長さ 1 に直して球面に載せます。近い点ほど方向が似ていて、線は時間の順です。`connect` を渡すと、そのラベルの点どうしが隣り合うときだけ結びます（有意でない期間の固有ファクターはノイズの方向なので、有意な期間を渡します）。符号は前の期間との cos が正になるようにそろえます。`captured`（3 本で表せる長さ）が 1 より小さいほど、球面の上の角度は実際の角度からずれます。
-- **分析の手順**：[05_screen](../demo/05_screen.ipynb) で、スクリーニング、証拠の強さ、説明力の中身、何のファクターか（候補の特性との相関）、続いているか、モデルに足して直るか、の順に分析します。図はデモ用のユーティリティ [`demo/screen_plots.py`](../demo/screen_plots.py) にあります（ライブラリ本体には入れていません）。期間をまたぐ線は、検定で有意な期間どうしが隣り合うときだけ結びます。`plot_summary`（p 値・説明力・cos を期間ごとに）、`plot_nulls`（null 分布の中で実データの統計量がどこにあるか）、`plot_gain`（ある期間の、既存の説明変数を抜いたときの減少と、新しいファクターの上昇の棒グラフ）、`plot_top_loadings`（loading の大きい系列）、`characteristic_corr` と `plot_characteristics`（固有ファクターの exposure と、モデルに入れていない候補の特性との相関）、`plot_exposure_vs`（その散布図）、`plot_eigen_returns`（有意な期間の固有ファクターの return の累積。有意でない期間で切る）です。
+- **球面の図（`plot_sphere_path`、`sphere_path`）**：期間ごとの loading（長さ 1）を、全部の loading の主成分の上位 3 本に射影し、長さ 1 に直して球面に載せます。近い点ほど方向が似ていて、線は時間の順です。`connect` を渡すと、そのラベルの点だけを前の点と結びます。`dim` のラベルの点は白抜きのグレーにします（例：検定で有意でない期間。その固有ファクターはノイズの方向です）。符号は前の期間との cos が正になるようにそろえます。`captured`（3 本で表せる長さ）が 1 より小さいほど、球面の上の角度は実際の角度からずれます。
+- **分析の手順**：[05_screen](../demo/05_screen.ipynb) で、スクリーニング、証拠の強さ、説明力の中身、何のファクターか（候補の特性との相関）、続いているか、モデルに足して直るか、の順に分析します。図はデモ用のユーティリティ [`demo/screen_plots.py`](../demo/screen_plots.py) にあります（ライブラリ本体には入れていません）。有意でない期間の点は白抜きのグレーにします。期間をまたぐ線は、同じファクターが続いているとき（`links`：その期間と前の期間がどちらも有意で、前の期間との |cos| が `min_cos`（既定 0.5）以上）だけ結びます。球面の図には `connect=links(res)` を渡します。`plot_summary`（p 値・説明力・cos を期間ごとに）、`plot_nulls`（null 分布の中で実データの統計量がどこにあるか）、`plot_gain`（ある期間の、既存の説明変数を抜いたときの減少と、新しいファクターの上昇の棒グラフ）、`plot_top_loadings`（loading の大きい系列）、`characteristic_corr` と `plot_characteristics`（固有ファクターの exposure と、モデルに入れていない候補の特性との相関）、`plot_exposure_vs`（その散布図）、`plot_eigen_returns`（有意な期間の固有ファクターの return の累積。別のファクターに替わると 0 から始める）です。
 
 ## 14. データの入れ方と出し方
 

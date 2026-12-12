@@ -121,4 +121,6 @@ def test_sphere_path():
     two = sphere_path({0: vecs[0], 1: vecs[1]})                            # 方向が 3 本より少なくてもよい
     assert np.allclose(np.linalg.norm(two[["x", "y", "z"]], axis=1), 1) and np.allclose(two["captured"], 1)
     assert len(plot_sphere_path(vecs, highlight=[2, 3]).lines) == 4       # 隣どうしを結ぶ弧 4 本
-    assert len(plot_sphere_path(vecs, connect=[0, 1, 3, 4]).lines) == 2   # 2 の前後は結ばない
+    assert len(plot_sphere_path(vecs, connect=[1, 4]).lines) == 2         # 0→1 と 3→4 だけ結ぶ
+    plot_sphere_path(vecs, dim=[0, 2])
+    plot_sphere_path(vecs, dim=list(range(5)))
