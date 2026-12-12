@@ -1132,7 +1132,8 @@ FactorScreen の結果。table の行は期間（index は期間の最後の日�
 ```python
 table: pd.DataFrame                                        # 期間ごとの p 値、固有ファクター、cos、説明力と判定
 factors: dict                                              # 期間の最後の日 → EigenFactor（符号は前の期間にそろえてある）
-drops: pd.DataFrame                                        # 期間 × 既存の説明変数：抜いたときの R² の減少
+drops: pd.DataFrame                                        # 期間 × 比べた説明変数：抜いたときの R² の減少（比べた期間だけ）
+tests: dict = field(default_factory=dict)                  # 期間の最後の日 → 検定の結果 TestResult（null 分布も）
 ```
 
 #### `important -> pd.DataFrame`（property）

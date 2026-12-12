@@ -16,6 +16,7 @@ pip install -e "./tsmini[plot]"      # 図が要らなければ pip install -e .
 2. [02_risk](../demo/02_risk.ipynb)：予測を比べて選び、今日のリスクを出す
 3. [03_factors](../demo/03_factors.ipynb)：リターンとリスクをファクターに分解する
 4. [04_tests](../demo/04_tests.ipynb)：個別リターンどうしの無相関性を確かめる（素朴な t 検定が間違う理由と、モザイク検定とその検出力）
+5. [05_screen](../demo/05_screen.ipynb)：足りないファクターを半期ごとに探し、重要かを判定して図で確かめる
 
 **レクチャーノート**：計算の考え方と式は [lecture_notes.pdf](../docs/lecture_notes.pdf) にまとめています。
 
@@ -350,6 +351,7 @@ res.table          # 期間ごと：p 値、share（λ_max / Σλ）、n_effecti
 res.important      # 重要と判定した期間
 res.factors[end]   # その期間の固有ファクター（loading、exposure、returns、share）
 res.drops          # 期間 × compare_with の説明変数：抜いたときの R² の減少
+res.tests[end]     # その期間の検定の結果（null 分布を含む）
 plot_sphere_path(res.loadings, highlight=list(res.important.index))   # 方向の動きを球面に描く
 ```
 
@@ -365,6 +367,7 @@ plot_sphere_path(res.loadings, highlight=list(res.important.index))   # 方向�
 - **ノイズでも上がる分**：同じ期間の残差から選んだ方向は、ノイズだけでも R² を上げます（選び方の偏り）。最大固有値の方向が、残差の分散のおよそ (1 + √(N/T))² / N を説明するためで、2000 銘柄、126 日なら残差の 1.24% です。模擬データ（スタイル 10 ＋ 業種 60、各 20 回）では、足りないファクターが無くても全体の R² が平均 0.66% 上がり、全部の中央値（業種、0.25%）は毎回超えましたが、スタイルだけの中央値（3.3%）は超えませんでした。`compare_with` をスタイルにすれば、3 は「続いているか」、4 は「マテリアルか」と、役割が分かれます。`gain_from="previous"` にすると、前の期間の固有ファクターの exposure を足すので偏りが無くなります（ノイズでは 0.05%、1% の足りないファクターでは 0.32%）。ただ、続いていない動きも上昇が小さくなるので、4 も「続いているか」を見ることになります。
 - **時間**：説明力は、比べる説明変数の数 ＋ 2 回の回帰をします。2000 銘柄、説明変数 70 を全部と比べると、126 日で 1 期間に 1〜2 分です。
 - **球面の図（`plot_sphere_path`、`sphere_path`）**：期間ごとの loading（長さ 1）を、全部の loading の主成分の上位 3 本に射影し、長さ 1 に直して球面に載せます。近い点ほど方向が似ていて、線は時間の順です。符号は前の期間との cos が正になるようにそろえます。`captured`（3 本で表せる長さ）が 1 より小さいほど、球面の上の角度は実際の角度からずれます。
+- **判定の中身を図で見る**：[05_screen](../demo/05_screen.ipynb) と、デモ用の図のユーティリティ [`demo/screen_plots.py`](../demo/screen_plots.py) にあります（ライブラリ本体には入れていません）。`plot_summary`（p 値・cos・説明力の 3 つの判定を期間ごとに）、`plot_nulls`（null 分布の中で実データの統計量がどこにあるか）、`plot_gain`（ある期間の、既存の説明変数を抜いたときの減少と、新しいファクターの上昇の棒グラフ）、`plot_top_loadings`（loading の大きい系列）、`plot_eigen_returns`（固有ファクターの return の累積）です。
 
 ## 14. データの入れ方と出し方
 

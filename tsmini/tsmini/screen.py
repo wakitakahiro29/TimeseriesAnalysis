@@ -147,7 +147,8 @@ class ScreenResult:
     """FactorScreen の結果。table の行は期間（index は期間の最後の日）"""
     table: pd.DataFrame                                        # 期間ごとの p 値、固有ファクター、cos、説明力と判定
     factors: dict                                              # 期間の最後の日 → EigenFactor（符号は前の期間にそろえてある）
-    drops: pd.DataFrame                                        # 期間 × 既存の説明変数：抜いたときの R² の減少
+    drops: pd.DataFrame                                        # 期間 × 比べた説明変数：抜いたときの R² の減少（比べた期間だけ）
+    tests: dict = field(default_factory=dict)                  # 期間の最後の日 → 検定の結果 TestResult（null 分布も）
 
     @property
     def important(self) -> pd.DataFrame:
@@ -195,7 +196,7 @@ class FactorScreen(Estimator):
     def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> ScreenResult:
         idx = y.data.index
         labels = idx.year * 12 + (idx.month - 1) // self.months * self.months
-        rows, factors, drops, prev = {}, {}, {}, None
+        rows, factors, drops, tests, prev = {}, {}, {}, {}, None
         for label in pd.unique(labels):
             part = y._new(y.data[labels == label])
             end = part.data.index[-1]
@@ -215,11 +216,11 @@ class FactorScreen(Estimator):
                          "gain": np.nan if g is None else g.gain, "median_drop": np.nan if g is None else g.median_drop,
                          "important": bool(g is not None and res.pvalue <= self.alpha and cos >= self.threshold
                                            and g.material)}
-            factors[end], prev = ef, ef
+            factors[end], tests[end], prev = ef, res, ef
             if g is not None:
                 drops[end] = g.drops
         return ScreenResult(table=pd.DataFrame(rows).T.infer_objects().rename_axis("end"), factors=factors,
-                            drops=pd.DataFrame(drops).T.rename_axis("end"))
+                            drops=pd.DataFrame(drops).T.rename_axis("end"), tests=tests)
 
 
 # ============================================================

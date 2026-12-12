@@ -78,6 +78,7 @@ def test_factor_screen():
     assert not t["important"].iloc[0] and np.isnan(t["cos"].iloc[0]) and t["important"].iloc[1:].all()
     assert (t["pvalue"] == 1 / 20).all() and (t["cos"].iloc[1:] > 0.8).all() and len(res.important) == 3
     assert list(res.drops.columns) == ["x0", "x1", "I0", "I1", "I2", "I3", "I4"] and set(res.factors) == set(t.index)
+    assert set(res.tests) == set(t.index) and all(len(r.null) == 19 and r.pvalue == t.loc[e, "pvalue"] for e, r in res.tests.items())
     v = [f.loading for f in res.factors.values()]
     assert all(v[i] @ v[i + 1] > 0 for i in range(3))                     # 符号は前の期間にそろえる
     prev = FactorScreen(threshold=0.5, test=test, gain_from="previous").fit(*make(missing=0.3)[:2])
