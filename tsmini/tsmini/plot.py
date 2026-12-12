@@ -184,11 +184,13 @@ def _sphere_labels(fig, ax, xyz: np.ndarray, texts: list[str], colors: list[str]
 def plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None, connect: list | None = None,
                      dim: list | None = None):
     """方向（例：期間ごとの固有ファクターの loading）が時間とともにどう動くかを、球面の上の点と線で描く。ax を返す。
-    方向を、全部の方向の主成分の上位 3 本に射影して長さ 1 に直したもの（screen.sphere_path）。
-    近い点ほど方向が似ていて、線は時間の順。highlight のラベル（例：重要と判定した期間）はオレンジ。
-    connect を渡すと、そのラベルの点だけを前の点と線で結ぶ（例：同じファクターが続いている期間。既定の None は全部）。
-    dim のラベルの点は、白抜きのグレーで目立たせない（例：検定で有意でない期間）。
-    captured（主成分 3 本で表せる長さ）が 1 より小さいほど、球面の上の角度は実際の角度からずれる"""
+    vectors：sphere_path と同じ（例：ScreenResult.loadings）。点の位置は sphere_path の x, y, z。
+    近い点ほど方向が似ていて、線（大円の弧）は時間の順。最初の点は輪で囲む。
+    highlight：オレンジにする点のラベル（例：list(res.important.index)）。
+    connect：前の点と線で結ぶ点のラベル（既定の None は全部。例：同じファクターが続いている期間）。
+    dim：白抜きのグレーにする点のラベル（例：検定で有意でない期間）。
+    タイトルの captured（主成分 3 本で表せる長さの最小）が 1 より小さいほど、球面の上の角度は実際の角度からずれる
+    （数字は cosine_similarity で確かめる）"""
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
 
