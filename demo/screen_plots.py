@@ -85,6 +85,8 @@ def plot_summary(result, alpha: float = 0.05, min_cos: float = 0.5):
     説明力は、前の期間の固有ファクター（青）と、その期間の固有ファクター（紫）を足したときの R² の上昇と、既存の説明変数を
     抜いたときの減少の中央値（グレー）。red は青が、amber は紫がグレーを超えた期間（amber は有意も要る）。
     有意でない期間の点は白抜きのグレー。線は、同じファクターが続いているとき（links）だけ結ぶ。
+    青は前の期間の固有ファクターを使うので、白抜きかどうかも線を結ぶかも、1 期前にずらして決める
+    （前の期間が有意なら塗りつぶし、前の期間とその前が同じファクターなら結ぶ）。
     alpha は FactorScreen に渡した値、min_cos は cos の段に引く線。axes を返す"""
     t = result.table
     x = np.arange(len(t))
@@ -119,7 +121,8 @@ def plot_summary(result, alpha: float = 0.05, min_cos: float = 0.5):
 
     ax = axes[2]
     linked = _linked(result, min_cos)
-    handles = [_connected(ax, x, t["gain_previous"].to_numpy(float) * 100, linked, sig, color=BLUE, lw=2, ms=8,
+    sig_prev, linked_prev = np.r_[False, sig[:-1]], np.r_[False, linked[:-1]]   # 青は前の期間のファクター
+    handles = [_connected(ax, x, t["gain_previous"].to_numpy(float) * 100, linked_prev, sig_prev, color=BLUE, lw=2, ms=8,
                           marker="o", ls="-", zorder=4, label="gain: last period's factor (red)"),
                _connected(ax, x, t["gain_current"].to_numpy(float) * 100, linked, sig, color=PURPLE, lw=1.5, ms=7,
                           marker="D", ls="-", zorder=3, label="gain: this period's factor (amber)"),
@@ -172,7 +175,8 @@ def plot_nulls(result, ncols: int = 4):
 
 def plot_gain(result, end, ax=None):
     """ある期間の説明力：比べた説明変数を 1 つ抜いたときの R² の減少（グレー）と、前の期間の固有ファクター（青）と
-    その期間の固有ファクター（紫）を足したときの R² の上昇を横棒で並べ、減少の中央値を破線で描く。ax を返す"""
+    その期間の固有ファクター（紫）を足したときの R² の上昇を横棒で並べ、減少の中央値を破線で描く。
+    前の期間が有意でなければ、青は薄くして (n.s.) を付ける（ノイズの方向）。ax を返す"""
     drops = result.drops.loc[end].sort_values() * 100
     row = result.table.loc[end]
     median = row["median_drop"] * 100
@@ -180,7 +184,10 @@ def plot_gain(result, end, ax=None):
     values = list(drops.to_numpy())
     colors = ["#b5bcc4"] * len(drops)
     if np.isfinite(row["gain_previous"]):
-        names, values, colors = names + ["with last period's factor"], values + [row["gain_previous"] * 100], colors + [BLUE]
+        i = result.table.index.get_loc(end)
+        ns = "" if result.table["significant"].iloc[i - 1] else " (n.s.)"     # 前の期間のファクターが有意か
+        names = names + [f"with last period's factor{ns}"]
+        values, colors = values + [row["gain_previous"] * 100], colors + [BLUE if not ns else "#9cc4f0"]
     names, values, colors = names + ["with this period's factor"], values + [row["gain_current"] * 100], colors + [PURPLE]
     if ax is None:
         _, ax = plt.subplots(figsize=(7, 0.45 * len(names) + 1.2), layout="constrained")
