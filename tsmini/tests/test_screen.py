@@ -80,7 +80,7 @@ def test_factor_screen():
     assert list(t.index.month) == [6, 12, 6, 12] and t["days"].sum() == 504
     assert not t["important"].iloc[0] and np.isnan(t[["cos", "gain", "median_drop"]].iloc[0]).all()
     assert t["important"].iloc[1:].all() and len(res.important) == 3
-    assert (t["pvalue"] == 1 / 20).all() and (t["cos"].iloc[1:] > 0.8).all()
+    assert (t["pvalue"] == 1 / 20).all() and t["significant"].all() and (t["cos"].iloc[1:] > 0.8).all()
     assert list(res.drops.columns) == ["x0", "x1", "I0", "I1", "I2", "I3", "I4"] and list(res.drops.index) == list(t.index[1:])
     assert set(res.factors) == set(t.index) and set(res.tests) == set(t.index)
     assert all(len(r.null) == 19 and r.pvalue == t.loc[e, "pvalue"] for e, r in res.tests.items())
@@ -94,6 +94,7 @@ def test_factor_screen():
     g = explanatory_gain(part, exposure, res.factors[t.index[1]].exposure, regression=REG)
     assert np.isclose(g.gain, t.loc[end, "gain"]) and np.isclose(g.median_drop, t.loc[end, "median_drop"])
     null = FactorScreen(test=test).fit(*make(seed=1)[:2])
+    assert (null.table["significant"] == (null.table["pvalue"] <= 0.05)).all()
     assert not null.table["important"].any() and (null.table["cos"].iloc[1:] < 0.5).all()
     once = FactorScreen(test=test).fit(*make(missing=0.3, only=1)[:2])  # 2 期目だけの動き
     assert once.table["pvalue"].iloc[1] == 1 / 20 and not once.table["important"].any()
@@ -119,4 +120,5 @@ def test_sphere_path():
     assert np.allclose(flipped, P)
     two = sphere_path({0: vecs[0], 1: vecs[1]})                            # 方向が 3 本より少なくてもよい
     assert np.allclose(np.linalg.norm(two[["x", "y", "z"]], axis=1), 1) and np.allclose(two["captured"], 1)
-    plot_sphere_path(vecs, highlight=[2, 3])
+    assert len(plot_sphere_path(vecs, highlight=[2, 3]).lines) == 4       # 隣どうしを結ぶ弧 4 本
+    assert len(plot_sphere_path(vecs, connect=[0, 1, 3, 4]).lines) == 2   # 2 の前後は結ばない

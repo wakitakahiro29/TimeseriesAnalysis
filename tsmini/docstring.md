@@ -1131,7 +1131,7 @@ FactorScreen の結果。table の行は期間（index は期間の最後の日�
 フィールドと属性：
 
 ```python
-table: pd.DataFrame                                        # 期間ごとの p 値、固有ファクター、cos、説明力と判定
+table: pd.DataFrame                                        # 期間ごとの p 値と有意か、固有ファクター、cos、説明力と判定
 factors: dict                                              # 期間の最後の日 → EigenFactor（符号は前の期間にそろえてある）
 drops: pd.DataFrame                                        # 期間 × 比べた説明変数：抜いたときの R² の減少（比べた期間だけ）
 tests: dict = field(default_factory=dict)                  # 期間の最後の日 → 検定の結果 TestResult（null 分布も）
@@ -1286,12 +1286,13 @@ a × b : 本当の相関が 0 のときの、cross_corr の分散（ボラティ
 色が付くのは、本当の相関が 0 なら 95% の確率で収まる範囲から出たマスだけ（偶然でも、全体の約 5% は色が付く）
 ```
 
-### `plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None)`
+### `plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None, connect: list | None = None)`
 
 ```text
 方向（例：期間ごとの固有ファクターの loading）が時間とともにどう動くかを、球面の上の点と線で描く。ax を返す。
 方向を、全部の方向の主成分の上位 3 本に射影して長さ 1 に直したもの（screen.sphere_path）。
 近い点ほど方向が似ていて、線は時間の順。highlight のラベル（例：重要と判定した期間）はオレンジ。
+connect を渡すと、そのラベルの点どうしが隣り合うときだけ線で結ぶ（例：検定で有意な期間。既定の None は全部）。
 captured（主成分 3 本で表せる長さ）が 1 より小さいほど、球面の上の角度は実際の角度からずれる
 ```
 

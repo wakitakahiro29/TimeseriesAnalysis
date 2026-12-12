@@ -146,7 +146,7 @@ def explanatory_gain(y: Increment, exposure: Exposure, new: pd.Series, weights: 
 @dataclass(frozen=True)
 class ScreenResult:
     """FactorScreen の結果。table の行は期間（index は期間の最後の日）"""
-    table: pd.DataFrame                                        # 期間ごとの p 値、固有ファクター、cos、説明力と判定
+    table: pd.DataFrame                                        # 期間ごとの p 値と有意か、固有ファクター、cos、説明力と判定
     factors: dict                                              # 期間の最後の日 → EigenFactor（符号は前の期間にそろえてある）
     drops: pd.DataFrame                                        # 期間 × 比べた説明変数：抜いたときの R² の減少（比べた期間だけ）
     tests: dict = field(default_factory=dict)                  # 期間の最後の日 → 検定の結果 TestResult（null 分布も）
@@ -205,7 +205,7 @@ class FactorScreen(Estimator):
                     ef = EigenFactor(-ef.loading, -ef.exposure, -ef.returns, ef.share)
                 g = explanatory_gain(part, exposure, prev.exposure, weights, self.test.regression, self.compare_with)
             rows[end] = {"start": part.data.index[0], "days": len(part.data), "pvalue": res.pvalue,
-                         "share": ef.share, "n_effective": ef.n_effective, "cos": cos,
+                         "significant": bool(res.pvalue <= self.alpha), "share": ef.share, "n_effective": ef.n_effective, "cos": cos,
                          "gain": np.nan if g is None else g.gain, "median_drop": np.nan if g is None else g.median_drop,
                          "important": bool(g is not None and res.pvalue <= self.alpha and g.material)}
             factors[end], tests[end], prev = ef, res, ef

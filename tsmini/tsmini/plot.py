@@ -181,10 +181,11 @@ def _sphere_labels(fig, ax, xyz: np.ndarray, texts: list[str]) -> None:
             fig.add_artist(Line2D([start[0], end[0]], [start[1], end[1]], color=GRAY, lw=0.6, zorder=1))
 
 
-def plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None):
+def plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None, connect: list | None = None):
     """方向（例：期間ごとの固有ファクターの loading）が時間とともにどう動くかを、球面の上の点と線で描く。ax を返す。
     方向を、全部の方向の主成分の上位 3 本に射影して長さ 1 に直したもの（screen.sphere_path）。
     近い点ほど方向が似ていて、線は時間の順。highlight のラベル（例：重要と判定した期間）はオレンジ。
+    connect を渡すと、そのラベルの点どうしが隣り合うときだけ線で結ぶ（例：検定で有意な期間。既定の None は全部）。
     captured（主成分 3 本で表せる長さ）が 1 より小さいほど、球面の上の角度は実際の角度からずれる"""
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
@@ -196,7 +197,10 @@ def plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None
     ax = fig.add_axes((0, 0, 1, 0.9), projection="3d")
     u, v = np.meshgrid(np.linspace(0, 2 * np.pi, 37), np.linspace(0, np.pi, 19))
     ax.plot_wireframe(np.cos(u) * np.sin(v), np.sin(u) * np.sin(v), np.cos(v), color=GRAY, alpha=0.2, lw=0.5)
-    for a, b in zip(xyz[:-1], xyz[1:]):                        # 隣の点を、球面の上の大円の弧で結ぶ
+    linked = set(P.index) if connect is None else set(connect)
+    for i, (a, b) in enumerate(zip(xyz[:-1], xyz[1:])):        # 隣の点を、球面の上の大円の弧で結ぶ
+        if P.index[i] not in linked or P.index[i + 1] not in linked:
+            continue
         angle = np.arccos(np.clip(a @ b, -1, 1))
         s = np.linspace(0, 1, 30)[:, None]
         arc = a * np.ones_like(s) if angle < 1e-9 else (np.sin((1 - s) * angle) * a + np.sin(s * angle) * b) / np.sin(angle)

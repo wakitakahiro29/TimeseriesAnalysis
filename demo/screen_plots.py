@@ -25,9 +25,28 @@ def _label(end) -> str:
     return f"{end:%Y-%m}" if isinstance(end, pd.Timestamp) else str(end)
 
 
+def _runs(mask) -> list[np.ndarray]:
+    """True が続く区間ごとの位置"""
+    idx = np.flatnonzero(np.asarray(mask, bool))
+    return [r for r in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1) if len(r)]
+
+
+def _connected(ax, x, y, mask, marker, ls, label, **kw):
+    """点は全部描き、線は mask が True の点どうしが隣り合うところだけ結ぶ。凡例用の Line2D を返す"""
+    from matplotlib.lines import Line2D
+
+    ms, lw = kw.pop("ms"), kw.pop("lw")
+    ax.plot(x, y, marker=marker, ls="none", ms=ms, **kw)
+    for r in _runs(mask):
+        if len(r) > 1:
+            ax.plot(x[r], y[r], ls=ls, lw=lw, **kw)
+    return Line2D([], [], marker=marker, ls=ls, lw=lw, ms=ms, color=kw["color"], label=label)
+
+
 def plot_summary(result, alpha: float = 0.05):
     """期間ごとの判定を、上から p 値、説明力、cos（参考）の 3 段で描く。重要と判定した期間は背景をオレンジにする。
-    alpha は FactorScreen に渡した値。axes を返す"""
+    説明力の線は、検定で有意な期間どうしが隣り合うときだけ結ぶ。alpha は FactorScreen に渡した値（線を引く位置）。
+    axes を返す"""
     t = result.table
     x = np.arange(len(t))
     fig, axes = plt.subplots(3, 1, figsize=(9, 7), sharex=True, layout="constrained")
@@ -45,12 +64,14 @@ def plot_summary(result, alpha: float = 0.05):
     ax.set_title("1. test: is there a common factor in the residuals? (below the line = yes)", loc="left", fontsize="medium")
 
     ax = axes[1]
-    ax.plot(x, t["gain"] * 100, "o-", color=ORANGE, lw=2, ms=8, zorder=3,
-            label="R² gain from the previous period's factor")
-    ax.plot(x, t["median_drop"] * 100, "s--", color=GRAY, lw=1, ms=6, zorder=2, label="median R² drop of existing factors")
+    sig = t["significant"].to_numpy()
+    handles = [_connected(ax, x, t["gain"].to_numpy(float) * 100, sig, color=ORANGE, lw=2, ms=8, marker="o", ls="-",
+                          zorder=3, label="R² gain from the previous period's factor"),
+               _connected(ax, x, t["median_drop"].to_numpy(float) * 100, sig, color=GRAY, lw=1, ms=6, marker="s",
+                          ls="--", zorder=2, label="median R² drop of existing factors")]
     ax.set_ylim(0, np.nanmax(t[["gain", "median_drop"]].to_numpy(float)) * 100 * 1.45)   # 凡例の場所を空ける
     ax.set_ylabel("R² (%)")
-    ax.legend(loc="upper left", frameon=False, fontsize="small", ncols=2)
+    ax.legend(handles=handles, loc="upper left", frameon=False, fontsize="small", ncols=2)
     ax.set_title("2. materiality: does last period's factor beat the median drop?", loc="left", fontsize="medium")
 
     ax = axes[2]
@@ -59,7 +80,7 @@ def plot_summary(result, alpha: float = 0.05):
     ax.set_ylabel("|cos| with previous")
     ax.set_title("reference: direction similar to the previous period?", loc="left", fontsize="medium")
     ax.set_xticks(x, [_label(e) for e in t.index])
-    ax.set_xlabel("period end (shaded: important)")
+    ax.set_xlabel("period end (shaded: important; lines connect only significant periods)")
     return axes
 
 
@@ -128,20 +149,26 @@ def plot_top_loadings(result, end, n: int = 15, ax=None):
 
 
 def plot_eigen_returns(result, ax=None):
-    """期間ごとの固有ファクターの return の累積を、期間をつないで描く（符号は前の期間にそろえてある）。
-    重要と判定した期間はオレンジ。期間ごとに方向が違うので、つないだ線は 1 つのファクターではない。ax を返す"""
+    """期間ごとの固有ファクターの return の累積を描く。検定で有意な期間だけを描き、有意な期間が続くところは
+    つないで累積する（符号は前の期間にそろえてある）。有意でない期間で線を切り、次の有意な期間は 0 から始める。
+    重要と判定した期間はオレンジ。つないだ期間どうしでも方向は違いうるので、cos と一緒に読む。ax を返す"""
     if ax is None:
         _, ax = plt.subplots(figsize=(9, 3.2), layout="constrained")
     _clean(ax)
-    level = 0.0
-    important = result.table["important"]
-    for end, f in result.factors.items():
-        path = level + f.returns.cumsum()
-        ax.plot(path.index, path, color=ORANGE if important[end] else BLUE, lw=2 if important[end] else 1.2)
-        level = path.iloc[-1]
+    t = result.table
+    ends = list(result.factors)
+    for run in _runs(t["significant"].reindex(ends)):
+        level = 0.0
+        for end in [ends[i] for i in run]:
+            path = level + result.factors[end].returns.cumsum()
+            important = t.loc[end, "important"]
+            ax.plot(path.index, path, color=ORANGE if important else BLUE, lw=2 if important else 1.2)
+            level = path.iloc[-1]
     ax.axhline(0, color=GRAY, lw=1)
+    ax.set_xlim(t["start"].iloc[0], t.index[-1])
     ax.set_ylabel("cumulative f (standardized)")
-    ax.set_title("eigen factor returns, period by period (orange: important)", loc="left", fontsize="medium")
+    ax.set_title("eigen factor returns of significant periods (orange: important; gaps: not significant)",
+                 loc="left", fontsize="medium")
     return ax
 
 
