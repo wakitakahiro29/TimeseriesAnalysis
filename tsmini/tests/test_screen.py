@@ -100,6 +100,21 @@ def test_factor_screen():
     assert once.table["pvalue"].iloc[1] == 1 / 20 and not once.table["important"].any()
     with pytest.raises(ValueError, match="months"):
         FactorScreen(months=5)
+    # 今期の方向で測る：最初の期間も説明力を測れ、上昇は前期の方向より大きい。続いているかは threshold で見る
+    cur = FactorScreen(test=test, gain_from="current", threshold=0.5).fit(*make(missing=0.3)[:2])
+    assert cur.gain_from == "current" and res.gain_from == "previous"
+    assert not np.isnan(cur.table["gain"].iloc[0]) and len(cur.drops) == 4
+    assert (cur.table["gain"].iloc[1:] > t["gain"].iloc[1:]).all()
+    assert list(cur.table["important"]) == [False, True, True, True]
+    once_cur = FactorScreen(test=test, gain_from="current", threshold=0.5).fit(*make(missing=0.3, only=1)[:2])
+    assert once_cur.table["gain"].iloc[1] > once_cur.table["median_drop"].iloc[1]   # 1 期だけでも上昇は大きい
+    assert not once_cur.table["important"].any()                                     # 続いていないので重要ではない
+    with pytest.raises(ValueError, match="threshold"):
+        FactorScreen(gain_from="current")
+    with pytest.raises(ValueError, match="gain_from"):
+        FactorScreen(gain_from="next")
+    with pytest.raises(ValueError, match="threshold"):
+        FactorScreen(threshold=1.5)
     styles = FactorScreen(test=test, compare_with=["x0", "x1"]).fit(*make(missing=0.3)[:2])
     assert list(styles.drops.columns) == ["x0", "x1"] and (styles.table["median_drop"] > t["median_drop"]).iloc[1:].all()
     assert repr(FactorScreen(compare_with=["x0"])).count("compare_with=('x0',)") == 1

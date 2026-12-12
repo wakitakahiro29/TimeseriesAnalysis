@@ -1041,7 +1041,7 @@ exposure_at: str = "date"
 
 ```text
 新しいファクターの判定：期間ごとに、残差に共通の動き（足りないファクター）があるかをモザイク検定で調べ、
-あればその動きを固有ファクター（残差の第 1 主成分）として取り出す。前の期間の固有ファクターが、
+あればその動きを固有ファクター（残差の第 1 主成分）として取り出す。固有ファクター（既定は前の期間のもの）が、
 この期間の説明力を既存の説明変数並みに上げるかで、重要かを判定する。
 ```
 
@@ -1135,6 +1135,7 @@ table: pd.DataFrame                                        # 期間ごとの p �
 factors: dict                                              # 期間の最後の日 → EigenFactor（符号は前の期間にそろえてある）
 drops: pd.DataFrame                                        # 期間 × 比べた説明変数：抜いたときの R² の減少（比べた期間だけ）
 tests: dict = field(default_factory=dict)                  # 期間の最後の日 → 検定の結果 TestResult（null 分布も）
+gain_from: str = "previous"                                # 説明力をどの期間の固有ファクターで測ったか
 ```
 
 #### `important -> pd.DataFrame`（property）
@@ -1157,13 +1158,18 @@ tests: dict = field(default_factory=dict)                  # 期間の最後の�
 months か月ごと（暦の上で 1 年を割った期間。6 なら 1〜6 月と 7〜12 月）に、次の順で新しいファクターを判定する。
 1. test（既定は MaxEig のモザイク検定）で、残差に共通の動きがあるかを検定する（p ≤ alpha で「ある」）。
 2. 重みなしの回帰の残差から、固有ファクター（第 1 主成分）を作る（eigen_factor）。
-3. 説明力：前の期間の固有ファクターの exposure を足したときの、その期間の R² の上昇が、既存の説明変数を
+3. 説明力：固有ファクターの exposure を足したときの、その期間の R² の上昇が、既存の説明変数を
    1 つ抜いたときの R² の減少の中央値を超えるか（explanatory_gain。weights を渡せば重み付き）。
    compare_with：中央値を取る説明変数の名前（既定の None は全部。例：スタイルだけ）。
-1 と 3 を満たす期間を「重要」とする。「前の期間に見つけたファクターをモデルに入れていたら、この期間の説明力は
-既存の説明変数並みに上がったか」という判定で、続いていることと大きいことを一緒に見る。
-前の期間の方向を使うので、その期間の残差から方向を選ぶ偏り（ノイズでも R² が上がる）が無い。
-最初の期間は前の期間が無いので、重要にならない。cos（前の期間との |cos|）は参考に table に出す。
+4. 続いているか（threshold を渡したときだけ）：前の期間の固有ファクターとの |cos|（loading で）が threshold 以上か。
+1、3、4 を満たす期間を「重要」とする。説明力をどの期間の固有ファクターで測るかで、2 つの方法がある。
+gain_from="previous"（既定）：前の期間の固有ファクターを足す。「前の期間に見つけたファクターをモデルに入れていたら、
+   この期間に既存の説明変数並みに効いたか」で、続いていることと大きいことを一緒に見る（threshold は要らない）。
+   方向を選ぶ偏りが無い代わりに、方向の推定のずれの分（およそ cos² 倍）だけ上昇が小さく出る。
+gain_from="current"：その期間の固有ファクターを足す。推定のずれによる目減りは無いが、その期間の残差から選んだ
+   方向はノイズでも R² を上げるので、1 の検定が偏りの対策になる。1 期だけの動きも上昇が大きいので、
+   続いているかを 4 で見る（threshold が必須）。最初の期間の説明力も測れる。
+どちらも最初の期間は前の期間が無いので、重要にならない。cos は table に出す。
 回帰（test.regression）は、検定、固有ファクター、説明力で同じものを使う
 ```
 
@@ -1174,6 +1180,8 @@ months: int = 6
 test: MosaicTest = field(default_factory=lambda: MosaicTest(statistic=MaxEig()))
 alpha: float = 0.05
 compare_with: tuple | None = None
+gain_from: str = "previous"
+threshold: float | None = None
 ```
 
 #### `fit(y: Increment, exposure: Exposure, weights: TS | None = None) -> ScreenResult`

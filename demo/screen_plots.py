@@ -27,6 +27,11 @@ def _label(end) -> str:
     return f"{end:%Y-%m}" if isinstance(end, pd.Timestamp) else str(end)
 
 
+def _source(result) -> str:
+    """説明力を測った固有ファクターの期間（図の文字）"""
+    return "this period's" if getattr(result, "gain_from", "previous") == "current" else "last period's"
+
+
 def _ns(result, end) -> str:
     """有意でない期間のタイトルに付ける印"""
     return "" if result.table.loc[end, "significant"] else " (not significant)"
@@ -97,13 +102,13 @@ def plot_summary(result, alpha: float = 0.05, min_cos: float = 0.5):
     ax = axes[1]
     linked = _linked(result, min_cos)
     handles = [_connected(ax, x, t["gain"].to_numpy(float) * 100, linked, sig, color=ORANGE, lw=2, ms=8, marker="o", ls="-",
-                          zorder=3, label="R² gain from the previous period's factor"),
+                          zorder=3, label=f"R² gain from {_source(result)} factor"),
                _connected(ax, x, t["median_drop"].to_numpy(float) * 100, linked, sig, color=GRAY, lw=1, ms=6, marker="s",
                           ls="--", zorder=2, label="median R² drop of existing factors")]
     ax.set_ylim(0, np.nanmax(t[["gain", "median_drop"]].to_numpy(float)) * 100 * 1.45)   # 凡例の場所を空ける
     ax.set_ylabel("R² (%)")
     ax.legend(handles=handles, loc="upper left", frameon=False, fontsize="small", ncols=2)
-    ax.set_title("2. materiality: does last period's factor beat the median drop?", loc="left", fontsize="medium")
+    ax.set_title(f"2. materiality: does {_source(result)} factor beat the median drop?", loc="left", fontsize="medium")
 
     ax = axes[2]
     _points(ax, x, t["cos"].to_numpy(float), sig, BLUE)
@@ -146,13 +151,13 @@ def plot_nulls(result, ncols: int = 4):
 
 def plot_gain(result, end, ax=None):
     """ある期間の説明力：比べた説明変数を 1 つ抜いたときの R² の減少（青）と、新しいファクターを足したときの
-    R² の上昇（オレンジ。前の期間の固有ファクターを足す）を横棒で並べ、減少の中央値を破線で描く。ax を返す"""
+    R² の上昇（オレンジ。FactorScreen の gain_from の期間の固有ファクターを足す）を横棒で並べ、減少の中央値を破線で描く。ax を返す"""
     if end not in result.drops.index:
         raise ValueError(f"{end} は説明力を比べた期間ではありません（最初の期間など）")
     drops = result.drops.loc[end].sort_values() * 100
     gain = result.table.loc[end, "gain"] * 100
     median = result.table.loc[end, "median_drop"] * 100
-    names = [f"without {k}" for k in drops.index] + ["with last period's factor"]
+    names = [f"without {k}" for k in drops.index] + [f"with {_source(result)} factor"]
     values = [*drops.to_numpy(), gain]
     if ax is None:
         _, ax = plt.subplots(figsize=(7, 0.45 * len(names) + 1.2), layout="constrained")
