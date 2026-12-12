@@ -1,5 +1,6 @@
 """新しいファクターの判定：期間ごとに、残差に共通の動き（足りないファクター）があるかをモザイク検定で調べ、
-あればその動きを固有ファクター（残差の第 1 主成分）として取り出し、続いているか、説明力を十分に上げるかで判定する。"""
+あればその動きを固有ファクター（残差の第 1 主成分）として取り出す。前の期間の固有ファクターが、
+この期間の説明力を既存の説明変数並みに上げるかで、重要かを判定する。"""
 
 from __future__ import annotations
 
@@ -166,19 +167,17 @@ class FactorScreen(Estimator):
     """months か月ごと（暦の上で 1 年を割った期間。6 なら 1〜6 月と 7〜12 月）に、次の順で新しいファクターを判定する。
     1. test（既定は MaxEig のモザイク検定）で、残差に共通の動きがあるかを検定する（p ≤ alpha で「ある」）。
     2. 重みなしの回帰の残差から、固有ファクター（第 1 主成分）を作る（eigen_factor）。
-    3. 続いているか：前の期間の固有ファクターとの |cos|（loading で）が threshold 以上か。
-    4. 説明力：固有ファクターの exposure を足したときの R² の上昇が、既存の説明変数を 1 つ抜いたときの
-       R² の減少の中央値を超えるか（explanatory_gain。weights を渡せば重み付き）。
-       gain_from="current"（既定）はその期間の固有ファクター、"previous" は前の期間の固有ファクターの exposure を足す。
-       その期間の残差から選んだ方向は、ノイズだけでも R² を上げる（選び方の偏り）。"previous" なら偏りが無い。
+    3. 説明力：前の期間の固有ファクターの exposure を足したときの、その期間の R² の上昇が、既存の説明変数を
+       1 つ抜いたときの R² の減少の中央値を超えるか（explanatory_gain。weights を渡せば重み付き）。
        compare_with：中央値を取る説明変数の名前（既定の None は全部。例：スタイルだけ）。
-    1、3、4 をすべて満たす期間を「重要」とする。最初の期間は 3 を判定できないので、重要にならない。
+    1 と 3 を満たす期間を「重要」とする。「前の期間に見つけたファクターをモデルに入れていたら、この期間の説明力は
+    既存の説明変数並みに上がったか」という判定で、続いていることと大きいことを一緒に見る。
+    前の期間の方向を使うので、その期間の残差から方向を選ぶ偏り（ノイズでも R² が上がる）が無い。
+    最初の期間は前の期間が無いので、重要にならない。cos（前の期間との |cos|）は参考に table に出す。
     回帰（test.regression）は、検定、固有ファクター、説明力で同じものを使う"""
-    threshold: float
     months: int = 6
     test: MosaicTest = field(default_factory=lambda: MosaicTest(statistic=MaxEig()))
     alpha: float = 0.05
-    gain_from: str = "current"
     compare_with: tuple | None = None
 
     def __post_init__(self):
@@ -186,10 +185,6 @@ class FactorScreen(Estimator):
             if isinstance(self.compare_with, str):
                 raise TypeError(f"compare_with は説明変数の名前の tuple です（{self.compare_with!r} なら ({self.compare_with!r},)）")
             object.__setattr__(self, "compare_with", tuple(self.compare_with))
-        if self.gain_from not in ("current", "previous"):
-            raise ValueError(f"gain_from は 'current' か 'previous' です（{self.gain_from!r}）")
-        if not 0 <= self.threshold <= 1:
-            raise ValueError(f"threshold は 0 以上 1 以下の |cos| です（{self.threshold}）")
         if self.months < 1 or 12 % self.months:
             raise ValueError(f"months は 12 を割り切る月の数です（{self.months}）")
 
@@ -202,20 +197,17 @@ class FactorScreen(Estimator):
             end = part.data.index[-1]
             res = self.test.fit(part, exposure, weights)
             ef = eigen_factor(self.test.regression.fit(part, exposure).resid)
-            cos = np.nan
+            cos, g = np.nan, None
             if prev is not None:
                 cos = cosine_similarity(prev.loading, ef.loading)
                 common = prev.loading.index.intersection(ef.loading.index)
                 if prev.loading[common] @ ef.loading[common] < 0:                # 符号を前の期間にそろえる
                     ef = EigenFactor(-ef.loading, -ef.exposure, -ef.returns, ef.share)
-            source = ef if self.gain_from == "current" else prev
-            g = None if source is None else explanatory_gain(part, exposure, source.exposure, weights, self.test.regression,
-                                                             self.compare_with)
+                g = explanatory_gain(part, exposure, prev.exposure, weights, self.test.regression, self.compare_with)
             rows[end] = {"start": part.data.index[0], "days": len(part.data), "pvalue": res.pvalue,
                          "share": ef.share, "n_effective": ef.n_effective, "cos": cos,
                          "gain": np.nan if g is None else g.gain, "median_drop": np.nan if g is None else g.median_drop,
-                         "important": bool(g is not None and res.pvalue <= self.alpha and cos >= self.threshold
-                                           and g.material)}
+                         "important": bool(g is not None and res.pvalue <= self.alpha and g.material)}
             factors[end], tests[end], prev = ef, res, ef
             if g is not None:
                 drops[end] = g.drops

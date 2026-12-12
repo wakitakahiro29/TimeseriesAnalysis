@@ -8,14 +8,17 @@ from tsmini import (CrossSectionalRegression, Exposure, FactorScreen, MaxEig, Mo
 REG = CrossSectionalRegression(intercept=False)
 
 
-def make(T=504, N=60, missing=0.0, seed=0, n_ind=5):
-    """r = 業種 + スタイル 2 つ + 個別 + 足りないファクター g_t b_a（missing は、個別の分散に対する g b の分散の比）"""
+def make(T=504, N=60, missing=0.0, seed=0, n_ind=5, only=None):
+    """r = 業種 + スタイル 2 つ + 個別 + 足りないファクター g_t b_a（missing は、個別の分散に対する g b の分散の比）。
+    only を渡すと、足りないファクターはその半期（0 から数える）だけ"""
     rng = np.random.default_rng(seed)
     idx = pd.bdate_range("2021-01-01", periods=T)
     names = [f"s{a}" for a in range(N)]
     X, D = rng.standard_normal((N, 2)), np.eye(n_ind)[np.arange(N) % n_ind]
     sig = 0.02 * np.exp(0.3 * rng.standard_normal(N))
     b, g = rng.standard_normal(N), rng.standard_normal(T)
+    if only is not None:
+        g = g * ((idx.year - idx.year[0]) * 2 + (idx.month > 6) == only)
     R = (rng.standard_normal((T, 2)) * 0.01 @ X.T + rng.standard_normal((T, n_ind)) * 0.01 @ D.T
          + sig * (rng.standard_normal((T, N)) + np.sqrt(missing) * g[:, None] * b))
     frames = {f"x{k}": pd.DataFrame(np.tile(X[:, k], (T, 1)), index=idx, columns=names) for k in range(2)}
@@ -70,34 +73,37 @@ def test_explanatory_gain():
 
 
 def test_factor_screen():
-    """続く足りないファクターがあれば、2 期目から重要。無ければ、どの期間も重要ではない"""
+    """続く足りないファクターがあれば、2 期目から重要。無いときと、1 期だけの動きは重要ではない"""
     test = MosaicTest(statistic=MaxEig(), n_perm=19, regression=REG)
-    res = FactorScreen(threshold=0.5, test=test).fit(*make(missing=0.3)[:2])
+    res = FactorScreen(test=test).fit(*make(missing=0.3)[:2])
     t = res.table
     assert list(t.index.month) == [6, 12, 6, 12] and t["days"].sum() == 504
-    assert not t["important"].iloc[0] and np.isnan(t["cos"].iloc[0]) and t["important"].iloc[1:].all()
-    assert (t["pvalue"] == 1 / 20).all() and (t["cos"].iloc[1:] > 0.8).all() and len(res.important) == 3
-    assert list(res.drops.columns) == ["x0", "x1", "I0", "I1", "I2", "I3", "I4"] and set(res.factors) == set(t.index)
-    assert set(res.tests) == set(t.index) and all(len(r.null) == 19 and r.pvalue == t.loc[e, "pvalue"] for e, r in res.tests.items())
+    assert not t["important"].iloc[0] and np.isnan(t[["cos", "gain", "median_drop"]].iloc[0]).all()
+    assert t["important"].iloc[1:].all() and len(res.important) == 3
+    assert (t["pvalue"] == 1 / 20).all() and (t["cos"].iloc[1:] > 0.8).all()
+    assert list(res.drops.columns) == ["x0", "x1", "I0", "I1", "I2", "I3", "I4"] and list(res.drops.index) == list(t.index[1:])
+    assert set(res.factors) == set(t.index) and set(res.tests) == set(t.index)
+    assert all(len(r.null) == 19 and r.pvalue == t.loc[e, "pvalue"] for e, r in res.tests.items())
     v = [f.loading for f in res.factors.values()]
     assert all(v[i] @ v[i + 1] > 0 for i in range(3))                     # 符号は前の期間にそろえる
-    prev = FactorScreen(threshold=0.5, test=test, gain_from="previous").fit(*make(missing=0.3)[:2])
-    assert np.isnan(prev.table["gain"].iloc[0]) and prev.table["important"].iloc[1:].all() and len(prev.drops) == 3
-    assert (prev.table["gain"].iloc[1:] < t["gain"].iloc[1:]).all()       # 前の期間の方向は、その期間の方向より上げ幅が小さい
     assert res.loadings.shape == (60, 4) and np.allclose(res.loadings.iloc[:, 0], v[0])
-    null = FactorScreen(threshold=0.5, test=test).fit(*make(seed=1)[:2])
+    # 説明力は前の期間の固有ファクターで測る
+    end = t.index[2]
+    y, exposure = make(missing=0.3)[:2]
+    part = y._new(y.data[y.data.index.year * 12 + (y.data.index.month - 1) // 6 * 6 == end.year * 12 + (end.month - 1) // 6 * 6])
+    g = explanatory_gain(part, exposure, res.factors[t.index[1]].exposure, regression=REG)
+    assert np.isclose(g.gain, t.loc[end, "gain"]) and np.isclose(g.median_drop, t.loc[end, "median_drop"])
+    null = FactorScreen(test=test).fit(*make(seed=1)[:2])
     assert not null.table["important"].any() and (null.table["cos"].iloc[1:] < 0.5).all()
+    once = FactorScreen(test=test).fit(*make(missing=0.3, only=1)[:2])  # 2 期目だけの動き
+    assert once.table["pvalue"].iloc[1] == 1 / 20 and not once.table["important"].any()
     with pytest.raises(ValueError, match="months"):
-        FactorScreen(threshold=0.5, months=5)
-    with pytest.raises(ValueError, match="threshold"):
-        FactorScreen(threshold=1.5)
-    styles = FactorScreen(threshold=0.5, test=test, compare_with=["x0", "x1"]).fit(*make(missing=0.3)[:2])
-    assert list(styles.drops.columns) == ["x0", "x1"] and (styles.table["median_drop"] > t["median_drop"]).all()
-    assert repr(FactorScreen(threshold=0.5, compare_with=["x0"])).count("compare_with=('x0',)") == 1
+        FactorScreen(months=5)
+    styles = FactorScreen(test=test, compare_with=["x0", "x1"]).fit(*make(missing=0.3)[:2])
+    assert list(styles.drops.columns) == ["x0", "x1"] and (styles.table["median_drop"] > t["median_drop"]).iloc[1:].all()
+    assert repr(FactorScreen(compare_with=["x0"])).count("compare_with=('x0',)") == 1
     with pytest.raises(TypeError, match="tuple"):
-        FactorScreen(threshold=0.5, compare_with="x0")
-    with pytest.raises(ValueError, match="gain_from"):
-        FactorScreen(threshold=0.5, gain_from="next")
+        FactorScreen(compare_with="x0")
 
 
 def test_sphere_path():
