@@ -347,16 +347,17 @@ MosaicTest().fit(ret, exposure, weights)   # 重み付きの回帰（10 章）
 test = MosaicTest(statistic=MaxEig(), regression=CrossSectionalRegression(intercept=False))
 styles = ["value", "size", "momentum"]   # 説明力を比べる説明変数（全銘柄に効くスタイル）
 res = FactorScreen(months=6, test=test, compare_with=styles).fit(ret, exposure, weights)   # 半期ごと
-res.table          # 期間ごと：p 値、significant、share（λ_max / Σλ）、n_effective、cos、
+res.table          # 期間ごと：p 値、significant、strength（検定の強さ）、share（λ_max / Σλ）、n_effective、cos、
                    #   gain_previous、gain_current、median_drop、important、status
 res.important      # 重要（red）と判定した期間
 res.factors[end]   # その期間の固有ファクター（loading、exposure、returns、share）
 res.drops          # 期間 × compare_with の説明変数：抜いたときの R² の減少
 res.tests[end]     # その期間の検定の結果（null 分布を含む）
 res_b = FactorScreen(test=test, compare_with=styles, gain_from="current", threshold=0.5).fit(ret, exposure)   # B：今期の方向で判定
+monitor = FactorScreen(test=None, regression=test.regression, compare_with=styles).fit(ret, exposure, weights)   # 監視：検定しない
 ```
 
-1. **検定**：その期間で `test`（既定は `MaxEig` のモザイク検定）をし、p ≤ `alpha`（既定 0.05）なら `significant`（共通の動きがある）とします。
+1. **検定**：その期間で `test`（既定は `MaxEig` のモザイク検定）をし、p ≤ `alpha`（既定 0.05）なら `significant`（共通の動きがある）とします。`strength` は、統計量 ÷ null 分布の (1 − `alpha`) 分位点です（1 を超えるとおおむね有意）。
 2. **固有ファクター（`eigen_factor`）**：重みなしの回帰の残差 ε を σ̂_a ŝ_t で割り、第 1 主成分 v（loading、Σv² = 1）を取ります。exposure は x_a = σ̂_a v_a、時系列は f_t = Σ_a v_a ε_{at} / σ̂_a（w = v / σ̂ の portfolio の残差 return）で、ε_{at} ≈ x_a f_t です。重み付きの回帰の残差は exposure の方向に見かけの相関を持つので、方向は重みなしで探します。固有ベクトルの符号は決まらないので、前の期間にそろえます。
 3. **説明力（`explanatory_gain`）**：固有ファクターの exposure を足したときの、この期間の R² の上昇を、既存の説明変数（`compare_with` に挙げたもの。既定の `None` は全部）を 1 つずつ抜いたときの R² の減少の中央値（`median_drop`）と比べます。足すのが前の期間の固有ファクターなら `gain_previous`、この期間のものなら `gain_current` です。R² = 1 − Σ w ε² / Σ w y²（期間の全時点・全系列。w は `weights`）で、どの回帰も同じ時点と系列で比べます。定数項は抜く対象にしません。
 4. **重要（`important`）**：既定（`gain_from="previous"`）では `gain_previous` > `median_drop` です。「前の期間に見つけたファクターをモデルに入れていたら、この期間に既存の説明変数並みに効いたか」という判定で、続いていることと大きいことを一緒に見ます。最初の期間は前の期間が無いので、重要になりません。
@@ -374,6 +375,8 @@ res_b = FactorScreen(test=test, compare_with=styles, gain_from="current", thresh
   - [05_screen](../demo/05_screen.ipynb) のデータで、半期では A と B の判定は同じでした。四半期にすると、共通の動きが無い 4 期すべてで `gain_current` がスタイルの中央値を超え、それを amber にせず green にしたのはモザイク検定だけでした。
 - **なぜ前の期間の方向か**：同じ期間の残差から選んだ方向は、ノイズだけでも R² を上げます（選び方の偏り）。最大固有値の方向が、残差の分散のおよそ (1 + √(N/T))² / N を説明するためで、2000 銘柄、126 日なら残差の 1.24% です。模擬データ（2000 銘柄、半期 126 日、スタイル 10 ＋ 業種 60、各 20 回）では、足りないファクターが無くても、その期間の方向で全体の R² が平均 0.66% 上がりましたが、前の期間の方向では 0.05% でした。また、その期間だけの大きな動き（ショック）も、前の期間の方向では説明力が上がらないので、重要になりません。
 - **推定のノイズの分だけ厳しい**：既存の説明変数の exposure は分かっていますが、新しいファクターの方向は前の期間からの推定です。方向が cos だけずれると、説明力はおよそ cos² 倍に縮みます。同じファクターを 2 回推定しても cos は 1 にならず、上の模擬データで、個別分散の 1% の足りないファクターが続くとき、隣の期間の |cos| は平均 0.53、前の期間の方向での上昇は 0.32%（その期間の方向では 1.00%）でした。ノイズだけの方向どうしの |cos| は、およそ 1/√（実質の銘柄数）で、2000 銘柄なら 0.02 程度です。
+- **検定の強さ（`strength`）**：銘柄が多いと検出力がとても高く、実データでは残差に小さな構造（業種の粗さ、モデルに無い小さいファクターなど）がいつも残るので、p はどの期間も並べ替えの下限（1 / (`n_perm` + 1)。199 回なら 0.005）に張り付きがちです。そのときは p で強さの順が付かないので、`strength` で、統計量が null 分布からどれだけ離れているかを見ます。
+- **検定を外す（`test=None`、監視向け）**：検定をせず、`pvalue`、`significant`、`strength` は NaN、`tests` は空です。amber（と `"current"` の重要）は、`significant` の条件を外して判定します。red（`"previous"`）はもともと検定を使わないので変わりません。並べ替えが無いので速くなります。回帰は `regression` で渡します（既定は `CrossSectionalRegression()`。`test` と一緒に渡すなら `test.regression` と同じもの）。外してよいのは、検証で (a) p がどの期間でも小さく、検定が何も選り分けていない、か (b) ノイズの期間の `gain_current` が `median_drop` より十分小さい、と確かめたときです。`gain_current` はノイズでも上がり（下の「なぜ前の期間の方向か」）、系列が多く期間が短いほど上がる分が大きくなります。[05_screen](../demo/05_screen.ipynb) の 300 銘柄・四半期では、共通の動きが無い期間でも `gain_current` がスタイルの中央値を超え、検定を外すと amber になります。
 - **比べる説明変数（`compare_with`）**：業種 dummy 1 つが効くのは一部の銘柄だけなので、全銘柄の R² で見ると、1 つあたりの減少は小さくなります（上の模擬データで、全部の中央値は 0.25%、スタイルだけの中央値は 3.3%）。業種が多いと、全部の中央値は業種の減少になり、全銘柄に効く新しいファクターに有利な比べ方になります。全銘柄に効くスタイルだけを挙げると、「典型的なスタイルと同じくらい説明するか」という基準になります。抜く回帰の数も減るので、速くなります。
 - **時間**：説明力は、比べる説明変数の数 ＋ 2 回の回帰をします。2000 銘柄、説明変数 70 を全部と比べると、126 日で 1 期間に 1〜2 分です。
 - **分析の手順**：[05_screen](../demo/05_screen.ipynb) で、スクリーニング、証拠の強さ、説明力の中身、何のファクターか（候補の特性との相関）、続いているか、モデルに足して直るか、の順に分析します。図はライブラリ本体には入れず、ノートブックの中で `table`、`factors`、`drops`、`tests` から matplotlib で描きます（status・p 値・説明力・cos を期間ごとに並べる図、null 分布の中での実データの統計量、ある期間の説明力の棒グラフ、loading の大きい系列、候補の特性との相関、有意な期間の固有ファクターの return の累積）。有意でない期間の点は白抜きのグレーにし、期間をまたぐ線は、同じファクターが続いているとき（その期間と前の期間がどちらも有意で、前の期間との |cos| が 0.5 以上）だけ結びます。

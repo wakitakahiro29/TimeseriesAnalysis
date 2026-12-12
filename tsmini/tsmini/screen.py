@@ -187,7 +187,10 @@ class ScreenResult:
     """FactorScreen の結果。どの表も、行の index は期間の最後の日（"end"）で、時間の順。
     table の列：
       start, days              期間の最初の日と日数
-      pvalue, significant      検定の p 値と、p ≤ alpha か（共通の動きがあるか）
+      pvalue, significant      検定の p 値と、p ≤ alpha か（共通の動きがあるか）。検定しない（test=None）ときは NaN
+      strength                 検定の統計量 ÷ null 分布の (1 − alpha) 分位点（強さ。1 を超えるとおおむね有意）。
+                               p は並べ替えの回数で下限（1 / (n_perm + 1)）に張り付くが、こちらは強さの順が付く。
+                               分位点が 0 以下か、検定しないときは NaN
       share, n_effective       固有ファクターの λ_max / Σλ と、実質の系列の数（EigenFactor）
       cos                      前の期間の固有ファクターとの |cos|（最初の期間は NaN）
       gain_previous            前の期間の固有ファクターの exposure を足したときの R² の上昇（最初の期間は NaN）
@@ -199,7 +202,7 @@ class ScreenResult:
     table: pd.DataFrame                                        # 期間 × 上の列
     factors: dict                                              # 期間の最後の日 → EigenFactor（符号は前の期間にそろえてある）
     drops: pd.DataFrame                                        # 期間 × compare_with の説明変数：抜いたときの R² の減少
-    tests: dict = field(default_factory=dict)                  # 期間の最後の日 → 検定の結果 TestResult（null 分布も）
+    tests: dict = field(default_factory=dict)                  # 期間の最後の日 → 検定の結果 TestResult（null 分布も。検定しないときは空）
     gain_from: str = "previous"                                # important をどちらの上昇で判定したか（FactorScreen と同じ）
 
     @property
@@ -221,18 +224,21 @@ class FactorScreen(Estimator):
       test = MosaicTest(statistic=MaxEig(), regression=CrossSectionalRegression(intercept=False))
       res = FactorScreen(test=test, compare_with=["value", "size", "momentum"]).fit(ret, exposure, weights)
       res.table["status"]   # 期間ごとの red / amber / green
+      monitor = FactorScreen(test=None, regression=test.regression, compare_with=[...])   # 検定しない（監視向け）
 
     引数
       months        期間の長さ（12 を割り切る月の数）。暦で区切る（6 なら 1〜6 月と 7〜12 月）
-      test          残差に共通の動きがあるかの検定（既定は MaxEig のモザイク検定）。test.regression を、検定、
-                    固有ファクター、説明力のすべてで使う
+      test          残差に共通の動きがあるかの検定（既定は MaxEig のモザイク検定）。None なら検定しない
+                    （significant の条件を外す。並べ替えが無いので速い。下の「検定を外すとき」）
+      regression    固有ファクターと説明力に使う回帰。既定の None は test.regression（test も None なら
+                    CrossSectionalRegression()）。test と一緒に渡すなら test.regression と同じもの
       alpha         有意水準（p ≤ alpha で significant）
       compare_with  説明力の物差しにする既存の説明変数の名前（既定の None は全部。全系列に効くスタイルだけを推奨）
       gain_from     重要の判定に使う上昇。"previous"（既定）か "current"
       threshold     前の期間との |cos| の下限。"current" では必須、"previous" でも渡せば条件に足す
 
     期間ごとの手順（fit）
-      1. 検定：test で p 値を出し、significant = p ≤ alpha
+      1. 検定：test で p 値と strength を出し、significant = p ≤ alpha（test=None なら飛ばす）
       2. 固有ファクター：重みなしの回帰の残差から eigen_factor を作り、符号を前の期間にそろえ、前の期間との cos を取る
       3. 説明力：前の期間とその期間の固有ファクターの exposure を、それぞれ既存の説明変数に足したときの R² の上昇
          （gain_previous、gain_current）と、compare_with を 1 つずつ抜いたときの減少の中央値（median_drop）を測る
@@ -252,10 +258,17 @@ class FactorScreen(Estimator):
          green  それ以外（共通の動きが無いか、あっても小さい）
       新しいファクターは、出てきた期間に amber、続けば次の期間に red になる。1 期だけの動きは amber のあと green
 
+    検定を外すとき（test=None。例：モデルの監視）
+      red（"previous"）はもともと検定を使わない。amber と "current" の important は significant の条件を外して判定する。
+      gain_current はノイズでも出る（残差の分散のおよそ (1 + √(N/T))² / N）ので、外してよいのは、検証で
+      (a) p がどの期間でも小さく、検定が何も選り分けていない、か (b) ノイズの期間の gain_current が median_drop より
+      十分小さい、と確かめたとき。系列が多く期間が短いほど、ノイズで上がる分が大きい
+
     返り値：ScreenResult（列の意味はそちら）。
-    時間：期間ごとに、検定 1 回と、回帰を (compare_with の数 + 3) 回"""
+    時間：期間ごとに、検定 1 回（test=None なら無し）と、回帰を (compare_with の数 + 3) 回"""
     months: int = 6
-    test: MosaicTest = field(default_factory=lambda: MosaicTest(statistic=MaxEig()))
+    test: MosaicTest | None = field(default_factory=lambda: MosaicTest(statistic=MaxEig()))
+    regression: CrossSectionalRegression | None = None
     alpha: float = 0.05
     compare_with: tuple | None = None
     gain_from: str = "previous"
@@ -266,6 +279,9 @@ class FactorScreen(Estimator):
             if isinstance(self.compare_with, str):
                 raise TypeError(f"compare_with は説明変数の名前の tuple です（{self.compare_with!r} なら ({self.compare_with!r},)）")
             object.__setattr__(self, "compare_with", tuple(self.compare_with))
+        if self.test is not None and self.regression is not None and self.regression != self.test.regression:
+            raise ValueError("test と一緒に渡す regression は、test.regression と同じものにしてください"
+                             "（検定と説明力で、同じ回帰を使うため）")
         if self.months < 1 or 12 % self.months:
             raise ValueError(f"months は 12 を割り切る月の数です（{self.months}）")
         if self.gain_from not in ("previous", "current"):
@@ -275,15 +291,21 @@ class FactorScreen(Estimator):
         if self.threshold is not None and not 0 <= self.threshold <= 1:
             raise ValueError(f"threshold は 0 以上 1 以下の |cos| です（{self.threshold}）")
 
+    @property
+    def _regression(self) -> CrossSectionalRegression:
+        if self.regression is not None:
+            return self.regression
+        return CrossSectionalRegression() if self.test is None else self.test.regression
+
     def fit(self, y: Increment, exposure: Exposure, weights: TS | None = None) -> ScreenResult:
+        reg = self._regression
         idx = y.data.index
         labels = idx.year * 12 + (idx.month - 1) // self.months * self.months
         rows, factors, drops, tests, prev = {}, {}, {}, {}, None
         for label in pd.unique(labels):
             part = y._new(y.data[labels == label])
             end = part.data.index[-1]
-            res = self.test.fit(part, exposure, weights)
-            ef = eigen_factor(self.test.regression.fit(part, exposure).resid)
+            ef = eigen_factor(reg.fit(part, exposure).resid)
             cos = np.nan
             if prev is not None:
                 cos = cosine_similarity(prev.loading, ef.loading)
@@ -291,19 +313,30 @@ class FactorScreen(Estimator):
                 if prev.loading[common] @ ef.loading[common] < 0:                # 符号を前の期間にそろえる
                     ef = EigenFactor(-ef.loading, -ef.exposure, -ef.returns, ef.share)
             (g_prev, g_cur), d = _gains(part, exposure, [None if prev is None else prev.exposure, ef.exposure], weights,
-                                        self.test.regression, self.compare_with)
+                                        reg, self.compare_with)
             median = float(d.median())
-            significant = bool(res.pvalue <= self.alpha)
+            pvalue, significant, strength = np.nan, np.nan, np.nan
+            if self.test is not None:
+                tests[end] = res = self.test.fit(part, exposure, weights)
+                pvalue, significant, strength = res.pvalue, bool(res.pvalue <= self.alpha), _strength(res, self.alpha)
+            passed = self.test is None or significant                  # 検定しないときは、significant の条件を外す
             lasting = prev is not None and (self.threshold is None or cos >= self.threshold)
             if self.gain_from == "previous":
                 important = bool(lasting and g_prev > median)
             else:
-                important = bool(lasting and significant and g_cur > median)
-            status = "red" if important else "amber" if significant and g_cur > median else "green"
-            rows[end] = {"start": part.data.index[0], "days": len(part.data), "pvalue": res.pvalue,
-                         "significant": significant, "share": ef.share, "n_effective": ef.n_effective, "cos": cos,
+                important = bool(lasting and passed and g_cur > median)
+            status = "red" if important else "amber" if passed and g_cur > median else "green"
+            rows[end] = {"start": part.data.index[0], "days": len(part.data), "pvalue": pvalue,
+                         "significant": significant, "strength": strength, "share": ef.share,
+                         "n_effective": ef.n_effective, "cos": cos,
                          "gain_previous": g_prev, "gain_current": g_cur, "median_drop": median,
                          "important": important, "status": status}
-            factors[end], tests[end], drops[end], prev = ef, res, d, ef
+            factors[end], drops[end], prev = ef, d, ef
         return ScreenResult(table=pd.DataFrame(rows).T.infer_objects().rename_axis("end"), factors=factors,
                             drops=pd.DataFrame(drops).T.rename_axis("end"), tests=tests, gain_from=self.gain_from)
+
+
+def _strength(res, alpha: float) -> float:
+    """検定の統計量 ÷ null 分布の (1 − alpha) 分位点（分位点が 0 以下なら NaN）"""
+    q = float(np.quantile(res.null, 1 - alpha))
+    return float(res.statistic / q) if q > 0 else np.nan

@@ -121,6 +121,21 @@ def test_factor_screen():
         FactorScreen(gain_from="next")
     with pytest.raises(ValueError, match="threshold"):
         FactorScreen(threshold=1.5)
+    # 強さ：統計量 ÷ null の 95% 点。p が下限に張り付いても順が付く
+    assert np.allclose(t["strength"], [r.statistic / np.quantile(r.null, 0.95) for r in res.tests.values()])
+    assert (t["strength"] > 1).all() and (null.table["strength"] < t["strength"].min()).all()
+    # 検定しない（監視向け）：p と significant と strength は NaN、significant の条件を外す
+    mon = FactorScreen(test=None, regression=REG).fit(y, exposure)
+    assert mon.tests == {} and mon.table[["pvalue", "significant", "strength"]].isna().all().all()
+    assert list(mon.table["status"]) == ["amber", "red", "red", "red"]
+    assert np.allclose(mon.table[["gain_previous", "gain_current", "median_drop"]].fillna(0),
+                       t[["gain_previous", "gain_current", "median_drop"]].fillna(0))   # 説明力は検定と関係ない
+    once_mon = FactorScreen(test=None, regression=REG).fit(*make(missing=0.3, only=1)[:2])
+    assert list(once_mon.table["status"]) == ["green", "amber", "green", "green"]
+    assert FactorScreen(test=None)._regression == CrossSectionalRegression()
+    with pytest.raises(ValueError, match="test.regression"):
+        FactorScreen(test=test, regression=CrossSectionalRegression())
+    assert FactorScreen(test=test, regression=REG)._regression == REG
     styles = FactorScreen(test=test, compare_with=["x0", "x1"]).fit(y, exposure)
     assert list(styles.drops.columns) == ["x0", "x1"] and (styles.table["median_drop"] > t["median_drop"]).all()
     assert repr(FactorScreen(compare_with=["x0"])).count("compare_with=('x0',)") == 1
