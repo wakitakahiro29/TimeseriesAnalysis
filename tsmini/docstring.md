@@ -19,9 +19,9 @@
 - [regression](#regression)：`CrossSection`、`CrossSectionalFit`、`CrossSectionalRegression`、`TimeSeriesFit`、`TimeSeriesRegression`、`split_market`
 - [factor](#factor)：`FactorCovEstimator`
 - [mosaic](#mosaic)：`MMC`、`QMC`、`MaxEig`、`MosaicTest`、`SparsePCAR2`、`TestResult`、`VarianceRatio`、`principal_portfolios`
-- [screen](#screen)：`EigenFactor`、`ExplanatoryGain`、`FactorScreen`、`ScreenResult`、`cosine_similarity`、`eigen_factor`、`explanatory_gain`、`sphere_path`
+- [screen](#screen)：`EigenFactor`、`ExplanatoryGain`、`FactorScreen`、`ScreenResult`、`cosine_similarity`、`eigen_factor`、`explanatory_gain`
 - [explore](#explore)：`acf`、`acf_null_var`、`cross_corr`、`cross_corr_null_var`、`qq`、`variance_ratio`、`variance_ratio_null_var`
-- [plot](#plot)：`plot_acf`、`plot_corr`、`plot_lead_lag`、`plot_qq`、`plot_sphere_path`、`plot_variance_ratio`
+- [plot](#plot)：`plot_acf`、`plot_corr`、`plot_lead_lag`、`plot_qq`、`plot_variance_ratio`
 - [simulate](#simulate)：`regime_path`、`simulate_arma`、`simulate_bekk`、`simulate_changes`、`simulate_garch`、`simulate_returns`、`sv_path`
 
 ## package
@@ -56,9 +56,9 @@ module
   factor       RiskEstimator → FactorCovEstimator（ファクターリスクモデル）
   mosaic       MosaicTest（統計量 MMC, QMC, MaxEig, SparsePCAR2, VarianceRatio）、検定の結果 TestResult、
                principal_portfolios
-  screen       FactorScreen（新しいファクターの判定）、eigen_factor, cosine_similarity, explanatory_gain, sphere_path
+  screen       FactorScreen（新しいファクターの判定）、eigen_factor, cosine_similarity, explanatory_gain
   explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
-  plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag, plot_sphere_path（matplotlib が必要）
+  plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag（matplotlib が必要）
   simulate     simulate_returns, simulate_changes, simulate_arma, simulate_garch, simulate_bekk,
                regime_path, sv_path
 ```
@@ -1052,7 +1052,6 @@ exposure_at: str = "date"
   eigen_factor       残差 → 固有ファクター（第 1 主成分の loading、exposure、return）       何か
   explanatory_gain   新しい exposure を足したときの R² の上昇と、既存の説明変数を抜いたときの減少   どのくらい大きいか
   cosine_similarity  2 つの方向の |cos|                                                     続いているか
-  sphere_path        方向の並びを球面の座標にする（図のための計算。判定には使わない）
 まとめ
   FactorScreen       期間ごとに上の部品を回して判定する。結果は ScreenResult
 ```
@@ -1185,7 +1184,7 @@ table のうち、重要（status が red）の期間の行
 #### `loadings -> pd.DataFrame`（property）
 
 ```text
-系列 × 期間：期間ごとの固有ファクターの loading（片方にしか無い系列は NaN。plot_sphere_path に渡せる）
+系列 × 期間：期間ごとの固有ファクターの loading（片方にしか無い系列は NaN）
 ```
 
 ### class `FactorScreen`（Estimator を継承）
@@ -1248,18 +1247,6 @@ threshold: float | None = None
 #### `fit(y: Increment, exposure: Exposure, weights: TS | None = None) -> ScreenResult`
 
 （docstring なし）
-
-### `sphere_path(vectors: dict | pd.DataFrame) -> pd.DataFrame`
-
-```text
-方向の並びを、球面の上の点にする（plot_sphere_path が使う、図のための計算。判定には使わない）。
-vectors：{ラベル: 系列の名前が index の Series}（並びは時間の順）か、系列 × ラベル の DataFrame
-（例：ScreenResult.loadings）。片方にしか無い系列は 0。
-計算：各方向を長さ 1 にし、符号を前の方向との cos が 0 以上になるように順にそろえる。全部の方向を並べた行列
-（ラベル × 系列）の、平均を引かない主成分の上位 3 本に射影し、長さ 1 に直す。
-返り値：ラベル × [x, y, z, captured] の DataFrame。captured は、もとの方向（長さ 1）のうち 3 本の主成分で
-表せる長さ（1 に近いほど、球面の上の角度が実際の角度に近い）
-```
 
 ## explore
 
@@ -1355,19 +1342,6 @@ a × b : 本当の相関が 0 のときの、cross_corr の分散（ボラティ
 ```text
 行の系列と、lag 期前の列の系列の相関を描く。ax を返す。
 色が付くのは、本当の相関が 0 なら 95% の確率で収まる範囲から出たマスだけ（偶然でも、全体の約 5% は色が付く）
-```
-
-### `plot_sphere_path(vectors: dict | pd.DataFrame, highlight: list | None = None, connect: list | None = None, dim: list | None = None)`
-
-```text
-方向（例：期間ごとの固有ファクターの loading）が時間とともにどう動くかを、球面の上の点と線で描く。ax を返す。
-vectors：sphere_path と同じ（例：ScreenResult.loadings）。点の位置は sphere_path の x, y, z。
-近い点ほど方向が似ていて、線（大円の弧）は時間の順。最初の点は輪で囲む。
-highlight：オレンジにする点のラベル（例：list(res.important.index)）。
-connect：前の点と線で結ぶ点のラベル（既定の None は全部。例：同じファクターが続いている期間）。
-dim：白抜きのグレーにする点のラベル（例：検定で有意でない期間）。
-タイトルの captured（主成分 3 本で表せる長さの最小）が 1 より小さいほど、球面の上の角度は実際の角度からずれる
-（数字は cosine_similarity で確かめる）
 ```
 
 ## simulate

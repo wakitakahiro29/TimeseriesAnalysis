@@ -10,7 +10,6 @@
   eigen_factor       残差 → 固有ファクター（第 1 主成分の loading、exposure、return）       何か
   explanatory_gain   新しい exposure を足したときの R² の上昇と、既存の説明変数を抜いたときの減少   どのくらい大きいか
   cosine_similarity  2 つの方向の |cos|                                                     続いているか
-  sphere_path        方向の並びを球面の座標にする（図のための計算。判定には使わない）
 まとめ
   FactorScreen       期間ごとに上の部品を回して判定する。結果は ScreenResult"""
 
@@ -210,7 +209,7 @@ class ScreenResult:
 
     @property
     def loadings(self) -> pd.DataFrame:
-        """系列 × 期間：期間ごとの固有ファクターの loading（片方にしか無い系列は NaN。plot_sphere_path に渡せる）"""
+        """系列 × 期間：期間ごとの固有ファクターの loading（片方にしか無い系列は NaN）"""
         return pd.DataFrame({end: f.loading for end, f in self.factors.items()})
 
 
@@ -308,31 +307,3 @@ class FactorScreen(Estimator):
             factors[end], tests[end], drops[end], prev = ef, res, d, ef
         return ScreenResult(table=pd.DataFrame(rows).T.infer_objects().rename_axis("end"), factors=factors,
                             drops=pd.DataFrame(drops).T.rename_axis("end"), tests=tests, gain_from=self.gain_from)
-
-
-# ============================================================
-# 方向の動きを球面に
-# ============================================================
-
-def sphere_path(vectors: dict | pd.DataFrame) -> pd.DataFrame:
-    """方向の並びを、球面の上の点にする（plot_sphere_path が使う、図のための計算。判定には使わない）。
-    vectors：{ラベル: 系列の名前が index の Series}（並びは時間の順）か、系列 × ラベル の DataFrame
-    （例：ScreenResult.loadings）。片方にしか無い系列は 0。
-    計算：各方向を長さ 1 にし、符号を前の方向との cos が 0 以上になるように順にそろえる。全部の方向を並べた行列
-    （ラベル × 系列）の、平均を引かない主成分の上位 3 本に射影し、長さ 1 に直す。
-    返り値：ラベル × [x, y, z, captured] の DataFrame。captured は、もとの方向（長さ 1）のうち 3 本の主成分で
-    表せる長さ（1 に近いほど、球面の上の角度が実際の角度に近い）"""
-    V = pd.DataFrame(vectors).fillna(0.0) if isinstance(vectors, dict) else vectors.fillna(0.0)
-    M = (V / np.linalg.norm(V.to_numpy(float), axis=0)).to_numpy(float).T.copy()   # ラベル × 系列
-    for i in range(1, len(M)):
-        if M[i] @ M[i - 1] < 0:
-            M[i] = -M[i]
-    _, _, Vt = np.linalg.svd(M, full_matrices=False)
-    P = M @ Vt[:3].T
-    if P.shape[1] < 3:
-        P = np.column_stack([P, np.zeros((len(P), 3 - P.shape[1]))])
-    P = P * np.where(P[:, :1].sum() < 0, -1, 1)                                  # 最初の軸が正の側に来るように
-    length = np.linalg.norm(P, axis=1)
-    out = pd.DataFrame(P / length[:, None], index=V.columns, columns=["x", "y", "z"])
-    out["captured"] = length
-    return out

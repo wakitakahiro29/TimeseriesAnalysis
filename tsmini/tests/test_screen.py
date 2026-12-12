@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from tsmini import (CrossSectionalRegression, Exposure, FactorScreen, MaxEig, MosaicTest, SimpleReturn, cosine_similarity,
-                    eigen_factor, explanatory_gain, plot_sphere_path, sphere_path)
+                    eigen_factor, explanatory_gain)
 
 REG = CrossSectionalRegression(intercept=False)
 
@@ -126,22 +126,3 @@ def test_factor_screen():
     assert repr(FactorScreen(compare_with=["x0"])).count("compare_with=('x0',)") == 1
     with pytest.raises(TypeError, match="tuple"):
         FactorScreen(compare_with="x0")
-
-
-def test_sphere_path():
-    rng = np.random.default_rng(0)
-    base = rng.standard_normal(50)
-    vecs = {k: pd.Series(base + 0.5 * rng.standard_normal(50)) * (-1) ** k for k in range(5)}
-    P = sphere_path(vecs)
-    xyz = P[["x", "y", "z"]].to_numpy()
-    assert list(P.index) == list(range(5)) and np.allclose(np.linalg.norm(xyz, axis=1), 1)
-    assert ((P["captured"] > 0) & (P["captured"] <= 1 + 1e-12)).all()
-    assert (np.sum(xyz[1:] * xyz[:-1], axis=1) > 0).all()                 # 符号をそろえるので、隣は同じ側
-    flipped = sphere_path({k: v * (-1 if k == 2 else 1) for k, v in vecs.items()})
-    assert np.allclose(flipped, P)
-    two = sphere_path({0: vecs[0], 1: vecs[1]})                            # 方向が 3 本より少なくてもよい
-    assert np.allclose(np.linalg.norm(two[["x", "y", "z"]], axis=1), 1) and np.allclose(two["captured"], 1)
-    assert len(plot_sphere_path(vecs, highlight=[2, 3]).lines) == 4       # 隣どうしを結ぶ弧 4 本
-    assert len(plot_sphere_path(vecs, connect=[1, 4]).lines) == 2         # 0→1 と 3→4 だけ結ぶ
-    plot_sphere_path(vecs, dim=[0, 2])
-    plot_sphere_path(vecs, dim=list(range(5)))

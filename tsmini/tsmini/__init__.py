@@ -28,9 +28,9 @@ module
   factor       RiskEstimator → FactorCovEstimator（ファクターリスクモデル）
   mosaic       MosaicTest（統計量 MMC, QMC, MaxEig, SparsePCAR2, VarianceRatio）、検定の結果 TestResult、
                principal_portfolios
-  screen       FactorScreen（新しいファクターの判定）、eigen_factor, cosine_similarity, explanatory_gain, sphere_path
+  screen       FactorScreen（新しいファクターの判定）、eigen_factor, cosine_similarity, explanatory_gain
   explore      acf, variance_ratio, cross_corr（と、それぞれの null_var）, qq
-  plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag, plot_sphere_path（matplotlib が必要）
+  plot         plot_acf, plot_variance_ratio, plot_qq, plot_corr, plot_lead_lag（matplotlib が必要）
   simulate     simulate_returns, simulate_changes, simulate_arma, simulate_garch, simulate_bekk,
                regime_path, sv_path
 """
@@ -45,9 +45,9 @@ from .explore import (acf, acf_null_var, cross_corr, cross_corr_null_var, qq, va
 from .factor import FactorCovEstimator
 from .matrix import Corr, Cov, Exposure, FactorCov, MatrixTS
 from .mosaic import MMC, QMC, MaxEig, MosaicTest, SparsePCAR2, TestResult, VarianceRatio, principal_portfolios
-from .plot import plot_acf, plot_corr, plot_lead_lag, plot_qq, plot_sphere_path, plot_variance_ratio
+from .plot import plot_acf, plot_corr, plot_lead_lag, plot_qq, plot_variance_ratio
 from .screen import (EigenFactor, ExplanatoryGain, FactorScreen, ScreenResult, cosine_similarity,
-                     eigen_factor, explanatory_gain, sphere_path)
+                     eigen_factor, explanatory_gain)
 from .regression import (CrossSection, CrossSectionalFit, CrossSectionalRegression, TimeSeriesFit,
                          TimeSeriesRegression, split_market)
 from .series import Change, Increment, Position, SimpleReturn, Vol, horizon_sum
@@ -65,11 +65,11 @@ __all__ = [
     "TimeSeriesRegression", "TimeSeriesFit", "CrossSectionalRegression", "CrossSectionalFit", "CrossSection",
     "split_market",
     "FactorScreen", "ScreenResult", "EigenFactor", "ExplanatoryGain", "eigen_factor", "cosine_similarity",
-    "explanatory_gain", "sphere_path",
+    "explanatory_gain",
     "standardize", "bias", "qlike", "qlike_loss",
     "apply_vra", "apply_eigen_adjust",
     "acf", "acf_null_var", "variance_ratio", "variance_ratio_null_var", "cross_corr", "cross_corr_null_var", "qq",
-    "plot_acf", "plot_variance_ratio", "plot_qq", "plot_corr", "plot_lead_lag", "plot_sphere_path",
+    "plot_acf", "plot_variance_ratio", "plot_qq", "plot_corr", "plot_lead_lag",
     "simulate_returns", "simulate_changes", "simulate_arma", "simulate_garch", "simulate_bekk",
     "regime_path", "sv_path",
     "PERIODS_PER_YEAR", "periods_per_year", "asof", "realize", "month_ends",
