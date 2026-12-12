@@ -14,4 +14,7 @@ docs/*.fdb_latexmk
 docs/*.out
 docs/*.toc
 
+# セッションの引き継ぎメモ
+HANDOFF.md
+
 .DS_Store
